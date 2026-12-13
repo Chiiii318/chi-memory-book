@@ -1,0 +1,86 @@
+/* 记忆册 — settings panel styles. Scoped to the panel only,
+   system fonts, no external resources. */
+#chi_memory_settings {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+#chi_memory_settings .cm-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0;
+    flex-wrap: wrap;
+}
+
+#chi_memory_settings .cm-row label {
+    flex: 1 1 auto;
+    min-width: 120px;
+}
+
+#chi_memory_settings .cm-row input[type="number"] {
+    width: 72px;
+    flex: 0 0 auto;
+}
+
+#chi_memory_settings .cm-field {
+    display: block;
+    margin: 8px 0;
+}
+
+#chi_memory_settings .cm-field > span {
+    display: block;
+    margin-bottom: 4px;
+}
+
+#chi_memory_settings .cm-field input[type="text"],
+#chi_memory_settings .cm-field input[type="password"] {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+#chi_memory_settings textarea {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+    resize: vertical;
+}
+
+#chi_memory_settings .cm-modules {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 12px;
+    margin: 6px 0;
+}
+
+#chi_memory_settings .cm-status {
+    opacity: 0.85;
+    font-size: 13px;
+    line-height: 1.6;
+    margin: 8px 0;
+    word-break: break-all;
+}
+
+#chi_memory_settings .cm-buttons {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 8px 0;
+}
+
+#chi_memory_settings .cm-hint {
+    opacity: 0.7;
+    font-size: 12px;
+    line-height: 1.6;
+    margin: 4px 0 10px;
+}
+
+#chi_memory_settings details {
+    margin: 8px 0;
+}
+
+#chi_memory_settings summary {
+    cursor: pointer;
+    padding: 4px 0;
+}
