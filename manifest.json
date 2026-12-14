@@ -3,10 +3,11 @@
     "auto_update": true,
     "css": "style.css",
     "display_name": "记忆册",
+    "generate_interceptor": "chiMemoryIntercept",
     "homePage": "https://github.com/Chiiii318/chi-memory-book",
     "js": "index.js",
     "loading_order": 100,
     "optional": [],
     "requires": [],
-    "version": "0.1.0"
+    "version": "0.3.0"
 }

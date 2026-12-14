@@ -84,3 +84,23 @@
     cursor: pointer;
     padding: 4px 0;
 }
+
+#chi_memory_settings .cm-diff {
+    font-size: 13px;
+    line-height: 1.6;
+    margin: 6px 0;
+    word-break: break-all;
+}
+
+#chi_memory_settings .cm-diff-row {
+    border-top: 1px solid rgba(128, 128, 128, 0.35);
+    padding: 6px 0;
+}
+
+#chi_memory_settings .cm-diff-before {
+    opacity: 0.65;
+}
+
+#chi_memory_settings .cm-diff-row .menu_button {
+    margin: 4px 6px 0 0;
+}
