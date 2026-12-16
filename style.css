@@ -38,6 +38,34 @@
     box-sizing: border-box;
 }
 
+#chi_memory_settings .cm-model-row {
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+}
+
+#chi_memory_settings .cm-model-row input[type="text"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+}
+
+#chi_memory_settings .cm-fetch-btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+#chi_memory_settings .cm-model-select {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 6px;
+}
+
+#chi_memory_settings .cm-model-select[hidden],
+#chi_memory_settings .cm-hint[hidden] {
+    display: none;
+}
+
 #chi_memory_settings textarea {
     width: 100%;
     box-sizing: border-box;

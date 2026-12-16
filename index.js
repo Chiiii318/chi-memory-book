@@ -1839,6 +1839,71 @@ const rows = (data.data || []).sort((a, b) => a.index - b.index).map((r) => r.em
 if (rows.length!== inputs.length || rows.some((r) =>!Array.isArray(r))) throw new Error('embedding 返回格式不对');
 return rows;
 }
+// ---------- model list fetching (panel 拉取模型 buttons) ----------
+// Accepts the address as users paste it: .../v1, .../v1/, or even the
+// full .../v1/chat/completions / .../v1/embeddings endpoint.
+function modelsEndpoint(url) {
+let base = String(url || '').trim().replace(/\/+$/, '');
+base = base.replace(/\/(chat\/completions|embeddings)$/, '');
+if (!base) return '';
+return base.endsWith('/models') ? base : `${base}/models`;
+}
+function parseModelList(data) {
+const rows = Array.isArray(data) ? data
+: Array.isArray(data && data.data) ? data.data
+: Array.isArray(data && data.models) ? data.models
+: [];
+const ids = [];
+for (const row of rows) {
+const id = typeof row === 'string' ? row.trim()
+: row && typeof row === 'object' ? String(row.id || row.name || row.model || '').trim()
+: '';
+if (id && !ids.includes(id)) ids.push(id);
+}
+return ids.sort((a, b) => a.localeCompare(b));
+}
+function modelFetchErrorMessage(error) {
+const status = error && error.status;
+if (status === 401 || status === 403) return '密钥不对，或者这把密钥没权限看模型列表。检查密钥有没有填错、是不是这个站子的。';
+if (status === 404) return '这个地址拉不到模型列表。多半是地址填错了，地址一般要以 /v1 结尾；也可能是这个站子不支持拉取，那就手动填模型名。';
+if (status === 429) return '站子说请求太频繁了，等一会儿再拉。';
+if (status >= 500) return `站子服务器出错了（${status}），过会儿再试，或者手动填模型名。`;
+if (status) return `站子拒绝了这次拉取（${status}），检查地址和密钥，或者手动填模型名。`;
+const message = String(error && error.message || error || '');
+if (/abort|timeout/i.test(message)) return '等太久没回应，站子可能太慢或连不上。检查网络再试，或者手动填模型名。';
+return '连不上这个地址。检查地址有没有填错、网络通不通（要不要开梯子），或者手动填模型名。';
+}
+async function fetchModelList(url, key) {
+const address = String(url || '').trim();
+const secret = String(key || '').trim();
+if (!address || !secret) throw new Error('先把地址和密钥都填好，再点拉取模型。');
+const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+const timer = controller ? setTimeout(() => controller.abort(), 20000) : null;
+let response;
+try {
+response = await fetch(modelsEndpoint(address), {
+method: 'GET',
+headers: { Accept: 'application/json', Authorization: `Bearer ${secret}` },
+signal: controller ? controller.signal : undefined,
+});
+} catch (e) {
+throw new Error(modelFetchErrorMessage(e));
+} finally {
+if (timer) clearTimeout(timer);
+}
+if (!response.ok) {
+const error = new Error(modelFetchErrorMessage({ status: response.status }));
+error.status = response.status;
+throw error;
+}
+let data;
+try { data = await response.json(); } catch (e) {
+throw new Error('站子回的东西看不懂，不像模型列表。检查地址是不是填错了，或者手动填模型名。');
+}
+const models = parseModelList(data);
+if (!models.length) throw new Error('站子没返回任何模型。可能是这个站子不支持拉取，手动填模型名吧。');
+return models;
+}
 async function refreshReplay(context, book, settings, coreChat) {
 try {
 if (!settings.replayEnabled) return '';
@@ -3750,10 +3815,18 @@ return `
 <summary>Embedding（可选，似的小饭锅 Qwen3-Embedding-4B；不通退备用 bge-m3）</summary>
 <label class="cm-field"><span>主地址（OpenAI 兼容 /v1）</span><input id="cm_emb_url" type="text" class="text_pole" autocomplete="off" /></label>
 <label class="cm-field"><span>主密钥</span><input id="cm_emb_key" type="password" class="text_pole" autocomplete="off" /></label>
-<label class="cm-field"><span>主模型</span><input id="cm_emb_model" type="text" class="text_pole" autocomplete="off" /></label>
+<div class="cm-field"><span>主模型</span>
+<div class="cm-model-row"><input id="cm_emb_model" type="text" class="text_pole" autocomplete="off" /><button type="button" id="cm_emb_fetch" class="menu_button cm-fetch-btn">拉取模型</button></div>
+<select id="cm_emb_model_select" class="text_pole cm-model-select" hidden></select>
+<div id="cm_emb_fetch_hint" class="cm-hint" hidden></div>
+</div>
 <label class="cm-field"><span>备用地址（哈基米等 /v1）</span><input id="cm_emb_fb_url" type="text" class="text_pole" autocomplete="off" /></label>
 <label class="cm-field"><span>备用密钥</span><input id="cm_emb_fb_key" type="password" class="text_pole" autocomplete="off" /></label>
-<label class="cm-field"><span>备用模型</span><input id="cm_emb_fb_model" type="text" class="text_pole" autocomplete="off" /></label>
+<div class="cm-field"><span>备用模型</span>
+<div class="cm-model-row"><input id="cm_emb_fb_model" type="text" class="text_pole" autocomplete="off" /><button type="button" id="cm_emb_fb_fetch" class="menu_button cm-fetch-btn">拉取模型</button></div>
+<select id="cm_emb_fb_model_select" class="text_pole cm-model-select" hidden></select>
+<div id="cm_emb_fb_fetch_hint" class="cm-hint" hidden></div>
+</div>
 </details>
 <div>册子模块（关掉的模块不注入、提炼时不更新，内容保留不清空）</div>
 <div class="cm-modules">${moduleChecks}</div>
@@ -3763,8 +3836,11 @@ return `
 <input id="cm_sub_url" type="text" class="text_pole" autocomplete="off" /></label>
 <label class="cm-field"><span>密钥（只存本地设置）</span>
 <input id="cm_sub_key" type="password" class="text_pole" autocomplete="off" /></label>
-<label class="cm-field"><span>模型名</span>
-<input id="cm_sub_model" type="text" class="text_pole" autocomplete="off" /></label>
+<div class="cm-field"><span>模型名</span>
+<div class="cm-model-row"><input id="cm_sub_model" type="text" class="text_pole" autocomplete="off" /><button type="button" id="cm_sub_fetch" class="menu_button cm-fetch-btn">拉取模型</button></div>
+<select id="cm_sub_model_select" class="text_pole cm-model-select" hidden></select>
+<div id="cm_sub_fetch_hint" class="cm-hint" hidden></div>
+</div>
 </details>
 <details>
 <summary>小提炼提示词（留空用内置 v0.4 版）</summary>
@@ -3965,6 +4041,69 @@ refreshDiff();
 refreshBookEditor();
 }
 
+// One 拉取模型 button + dropdown per API config (副 API / embedding 主 / 备用).
+// Reads the inputs as typed (change may not have fired yet), persists
+// address/key, fetches /v1/models, and fills the picked model back.
+function bindModelFetch(panel, cfg) {
+const el = (id) => panel.querySelector(`#${id}`);
+const button = el(cfg.buttonId);
+const select = el(cfg.selectId);
+const hint = el(cfg.hintId);
+if (!button || !select) return;
+const showHint = (text) => { if (hint) { hint.textContent = text; hint.hidden = !text; } };
+const clearList = () => { select.hidden = true; select.innerHTML = ''; showHint(''); };
+// Address/key changed -> the old list belongs to another station.
+for (const id of [cfg.urlId, cfg.keyId]) {
+const input = el(id);
+if (input) input.addEventListener('change', clearList);
+}
+select.addEventListener('change', () => {
+const picked = select.value;
+if (!picked) return;
+const modelInput = el(cfg.modelId);
+if (modelInput) modelInput.value = picked;
+updateSetting(cfg.settingKey, picked);
+showHint(`已选 ${picked}，保存好了。`);
+});
+button.addEventListener('click', async () => {
+const url = (el(cfg.urlId) || {}).value || '';
+const key = (el(cfg.keyId) || {}).value || '';
+updateSetting(cfg.urlSettingKey, url.trim());
+updateSetting(cfg.keySettingKey, key.trim());
+button.disabled = true;
+button.textContent = '拉取中…';
+showHint('正在向站子要模型列表…');
+try {
+const models = await fetchModelList(url, key);
+const current = ((el(cfg.modelId) || {}).value || '').trim();
+select.innerHTML = '';
+const placeholder = document.createElement('option');
+placeholder.value = '';
+placeholder.textContent = `拉到 ${models.length} 个模型，点这里选一个`;
+select.appendChild(placeholder);
+for (const id of models) {
+const option = document.createElement('option');
+option.value = id;
+option.textContent = id;
+select.appendChild(option);
+}
+select.value = models.includes(current) ? current : '';
+select.hidden = false;
+showHint(current && models.includes(current)
+? `拉到 ${models.length} 个模型，现在填的 ${current} 在列表里，也可以换一个。`
+: `拉到 ${models.length} 个模型，在下面下拉里选一个就填好了。`);
+toast('success', `${cfg.label}拉到 ${models.length} 个模型`);
+} catch (e) {
+const message = e && e.message ? e.message : '拉取失败，手动填模型名吧。';
+showHint(message);
+toast('error', message);
+} finally {
+button.disabled = false;
+button.textContent = '拉取模型';
+}
+});
+}
+
 function bindPanelEvents(panel) {
 const on = (id, event, handler) => {
 const el = panel.querySelector(`#${id}`);
@@ -4013,6 +4152,9 @@ on('cm_emb_model', 'change', (e) => updateSetting('embeddingModel', e.target.val
 on('cm_emb_fb_url', 'change', (e) => updateSetting('embeddingFallbackUrl', e.target.value.trim()));
 on('cm_emb_fb_key', 'change', (e) => updateSetting('embeddingFallbackKey', e.target.value.trim()));
 on('cm_emb_fb_model', 'change', (e) => updateSetting('embeddingFallbackModel', e.target.value.trim()));
+bindModelFetch(panel, { label: '副 API ', buttonId: 'cm_sub_fetch', selectId: 'cm_sub_model_select', hintId: 'cm_sub_fetch_hint', urlId: 'cm_sub_url', keyId: 'cm_sub_key', modelId: 'cm_sub_model', urlSettingKey: 'subApiUrl', keySettingKey: 'subApiKey', settingKey: 'subApiModel' });
+bindModelFetch(panel, { label: 'Embedding 主站', buttonId: 'cm_emb_fetch', selectId: 'cm_emb_model_select', hintId: 'cm_emb_fetch_hint', urlId: 'cm_emb_url', keyId: 'cm_emb_key', modelId: 'cm_emb_model', urlSettingKey: 'embeddingUrl', keySettingKey: 'embeddingKey', settingKey: 'embeddingModel' });
+bindModelFetch(panel, { label: 'Embedding 备用站', buttonId: 'cm_emb_fb_fetch', selectId: 'cm_emb_fb_model_select', hintId: 'cm_emb_fb_fetch_hint', urlId: 'cm_emb_fb_url', keyId: 'cm_emb_fb_key', modelId: 'cm_emb_fb_model', urlSettingKey: 'embeddingFallbackUrl', keySettingKey: 'embeddingFallbackKey', settingKey: 'embeddingFallbackModel' });
 panel.querySelectorAll('[data-cm-module]').forEach((el) => {
 el.addEventListener('change', async () => {
 const settings = getSettings();
