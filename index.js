@@ -3420,11 +3420,43 @@ try {
 if (typeof context.getWorldInfoNames === 'function') names = context.getWorldInfoNames() || [];
 } catch (e) { warn('getWorldInfoNames failed:', e);}
 if (!names.includes(base)) return base;
-for (let i = 2; i < 1000; i++) {
+for (let i = 2; i < 100000; i++) {
 const candidate = `${base}-${i}`;
 if (!names.includes(candidate)) return candidate;
 }
-return `${base}-${Date.now()}`;
+return `${base}-100000`;
+}
+
+// Stable per-chat lorebook base name. Never use the current time: a
+// timestamp suffix made every sync that lost its binding mint a new book
+// (记忆册-<timestamp> × N). Preference order: chat id, chat integrity,
+// character name + first-message date, then the fixed name 记忆册.
+// Returns { base, deterministic } — deterministic means the name itself
+// identifies this chat, so an existing book with that exact name can be
+// safely re-bound; the fixed fallback cannot, so it goes through
+// uniqueLorebookName instead of hijacking another chat's book.
+function stableLorebookBase(context, book) {
+const meta = (context && context.chatMetadata) || {};
+const clean = (value) => String(value || '')
+.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 64);
+let chatId = '';
+try {
+chatId = typeof context.getCurrentChatId === 'function'? String(context.getCurrentChatId() || ''): '';
+} catch (e) { /* noop */}
+if (clean(chatId)) return { base: `记忆册-${clean(chatId)}`, deterministic: true };
+if (clean(meta.integrity)) return { base: `记忆册-${clean(meta.integrity)}`, deterministic: true };
+let charName = clean(context && context.name2);
+if (!charName && context && Array.isArray(context.characters)
+&& context.characters[context.characterId]) {
+charName = clean(context.characters[context.characterId].name);
+}
+const chat = getChat(context);
+const firstDate = chat.length? clean(chat[0] && chat[0].send_date): '';
+if (charName && firstDate) {
+return { base: `记忆册-${charName}-${firstDate}`, deterministic: true };
+}
+if (charName) return { base: `记忆册-${charName}`, deterministic: false };
+return { base: '记忆册', deterministic: false };
 }
 
 // Ensure a chat-bound lorebook exists and mirror the book into its entry.
@@ -3432,6 +3464,11 @@ return `${base}-${Date.now()}`;
 // world-info.js); creates and binds a book when the chat has none.
 // Layered books mirror the spine; the rest rides cm_live per generation.
 async function syncLorebookEntry(context, book, settings) {
+// Disabled means hands off entirely: no creating a lorebook, no binding
+// chatMetadata.world_info, no touching book.lorebookName. (Previously the
+// switch only disabled the entry, so a disabled plugin kept minting
+// 记忆册-<timestamp> books on every panel toggle / chat switch.)
+if (!settings || !settings.enabled) return false;
 if (!context || typeof context.loadWorldInfo!== 'function' || typeof context.saveWorldInfo!== 'function') {
 warn('World Info API unavailable; book kept in metadata only.');
 return false;
@@ -3441,16 +3478,28 @@ let names = [];
 try { names = context.getWorldInfoNames() || [];} catch (e) { /* keep empty */}
 
 let lorebookName = '';
+const { base, deterministic } = stableLorebookBase(context, book);
 if (meta && typeof meta.world_info === 'string' && names.includes(meta.world_info)) {
 lorebookName = meta.world_info;
 } else if (book.lorebookName && names.includes(book.lorebookName)) {
 lorebookName = book.lorebookName;
 if (meta) meta.world_info = lorebookName;
+} else if (deterministic && names.includes(base)) {
+// Binding was lost (metadata not saved / book unbound) but a book with
+// this chat's deterministic name already exists: re-bind it instead of
+// minting another one. Non-deterministic names are never re-bound this
+// way — an existing 记忆册 may belong to a different chat.
+lorebookName = base;
+if (meta) meta.world_info = lorebookName;
 } else {
-let chatId = '';
-try { chatId = typeof context.getCurrentChatId === 'function'? String(context.getCurrentChatId() || ''): '';} catch (e) { /* noop */}
-const suffix = (chatId || String(Date.now())).replace(/[^a-z0-9 -]/gi, '_').replace(/_{2,}/g, '_').slice(0, 48);
-lorebookName = uniqueLorebookName(context, `记忆册-${suffix}`);
+// Create. If this chat previously had a book that was deleted, recreate
+// it under the exact same name (book.lorebookName first, then the bound
+// meta.world_info) so delete/recreate cycles stay stable instead of
+// accumulating numbered/timestamped copies.
+const remembered = (book.lorebookName && String(book.lorebookName))
+|| (meta && typeof meta.world_info === 'string' && meta.world_info.startsWith('记忆册')
+? meta.world_info: '');
+lorebookName = remembered || (deterministic? base: uniqueLorebookName(context, base));
 await context.saveWorldInfo(lorebookName, { entries: {}}, true);
 try {
 if (typeof context.updateWorldInfoList === 'function') await context.updateWorldInfoList();
