@@ -3,8 +3,9 @@
 //
 // One chat, one book. The book lives in chat metadata as structured items
 // ({id, mod, text, born, seen, lock?...}); status stays plain text. It is
-// mirrored into a single constant World Info entry (after character,
-// order -500, recursion off both ways) preceded by a fixed usage preamble.
+// mirrored into a single constant World Info entry (@D at-depth 4,
+// system role, order -500, ignoreBudget, recursion off both ways)
+// preceded by a fixed usage preamble.
 // Small extractions (default every 6 rounds) merge only incremental
 // +/-/~/>/-/! line operations via applyOps, which records before/after
 // for the Diff panel and rollback; every 4th extraction is a big
@@ -2863,8 +2864,11 @@ return `${meta.integrity || ''}|${chatId}`;
 
 // Every field is set explicitly; names/defaults verified against
 // newWorldInfoEntryDefinition in scripts/world-info.js (TT 2.5.1).
-// position 1 = after character (world_info_position.after),
+// position 4 = @D at depth (world_info_position.atDepth), depth 4:
+// injected into chat history near the tail so memory stays in the
+// model's recent-attention zone instead of fading at the head.
 // role 0 = system (extension_prompt_roles.SYSTEM).
+// ignoreBudget: memory must inject, never budget-evicted.
 function fixedEntryFields(content, enabled) {
 return {
 key: [],
@@ -2877,7 +2881,7 @@ selective: false,
 selectiveLogic: 0,
 addMemo: false,
 order: -500,
-position: 1,
+position: 4,
 disable:!enabled,
 ignoreBudget: true,
 excludeRecursion: true,
