@@ -1820,6 +1820,26 @@ book.conflicts.push(conflict);
 return conflict;
 }
 
+// Resolve a people line to the existing canonical person when either the
+// line's name is a known alias, or one of its aliases is an existing name.
+// Without this, 小左 and 左航 fork into two ledger rows for one person.
+function resolvePersonItem(book, text) {
+const name = personNameOf(text || '');
+if (!name) return null;
+if (book.items[`P:${name}`]) return book.items[`P:${name}`];
+const incoming = parsePerson(text);
+const people = itemsOfModule(book, 'people');
+return people.find((it) => parsePerson(it.text).alias.includes(name))
+|| people.find((it) => incoming.alias.includes(parsePerson(it.text).name))
+|| null;
+}
+
+function withCanonicalPersonName(text, canonical) {
+const parts = String(text || '').split(/([｜|])/);
+parts[0] = canonical;
+return parts.join('');
+}
+
 // ops: {kind:'+'|'~'|'>'|'-'|'!', mod, id?, text?}
 // Locked items refuse ~/ > /- and land in book.conflicts (latest per id).
 // A '+' whose first 10 chars match a locked line becomes a conflict too.
@@ -1854,14 +1874,21 @@ continue;
 
 let kind = op.kind;
 let targetId = op.id || null;
+let opText = op.text || '';
 
 // People are keyed by name; '+' on an existing name is an update.
 if (op.mod === 'people' && (kind === '+' || kind === '~')) {
 const name = personNameOf(op.text || '');
 if (!name) continue;
+const existingPerson = resolvePersonItem(book, op.text || '');
+if (existingPerson) {
+targetId = existingPerson.id;
+kind = '~';
+opText = withCanonicalPersonName(op.text || '', parsePerson(existingPerson.text).name);
+} else {
 targetId = `P:${name}`;
-if (book.items[targetId]) kind = '~';
-else kind = '+';
+kind = '+';
+}
 }
 // Same-name item '+' becomes an update instead of a duplicate.
 if (op.mod === 'items' && kind === '+') {
@@ -1874,7 +1901,7 @@ targetId = existing.id;
 }
 
 if (kind === '+') {
-const text = String(op.text || '').trim();
+const text = String(opText || '').trim();
 if (!text) continue;
 if (isForgottenText(book, text)) continue; // tombstone: never resurrect
 const lockedTwin = lockedItems(book).find((it) => it.mod === op.mod
@@ -1883,8 +1910,7 @@ if (lockedTwin) {
 addConflict(lockedTwin.id, op);
 continue;
 }
-if (['timeline', 'resolved', 'forbidden'].includes(op.mod)
-&& itemsOfModule(book, op.mod).some((it) => it.text === text)) continue;
+if (itemsOfModule(book, op.mod).some((it) => it.text === text)) continue;
 let id;
 if (op.mod === 'people') {
 id = targetId;
@@ -1927,7 +1953,7 @@ changes.push({ id: newId, before: cloneData(before), after: cloneData(after), ki
 continue;
 }
 if (kind === '~') {
-let text = String(op.text || '').trim();
+let text = String(opText || '').trim();
 if (!text) continue;
 if (isForgottenText(book, text) &&!isForgottenText(book, before.text)) continue;
 if (op.mod === 'items') text = mergeItemColumns(before.text, text);
@@ -1987,10 +2013,10 @@ return String(text || '').replace(/[｜|]\s*知[:：][^｜|]*$/, '').trim();
 }
 
 function ensurePerson(book, name, floor) {
+const existing = resolvePersonItem(book, name);
+if (existing) return existing;
 const id = `P:${name}`;
-if (!book.items[id]) {
 book.items[id] = { id, mod: 'people', text: name, born: floor, seen: floor};
-}
 return book.items[id];
 }
 
@@ -2014,7 +2040,7 @@ return true;
 m = text.match(/^归\s+([^｜|]+?)\s*$/);
 if (m) {
 const name = m[1].trim();
-const person = book.items[`P:${name}`];
+const person = resolvePersonItem(book, name);
 if (!person) return false;
 const before = cloneData(person);
 person.back = { since: person.awaySince ?? floor, at: floor};
@@ -2916,6 +2942,15 @@ triggers: [],
 };
 }
 
+function isMemoryEntry(entry) {
+return Boolean(entry) && typeof entry.comment === 'string'
+&& entry.comment.startsWith('记忆册（插件自动维护');
+}
+
+function isMemoryBookName(name) {
+return typeof name === 'string' && name.startsWith('记忆册');
+}
+
 function uniqueLorebookName(context, base) {
 let names = [];
 try {
@@ -2931,7 +2966,7 @@ return `${base}-100000`;
 
 // Stable per-chat lorebook base name. Never use the current time: a
 // timestamp suffix made every sync that lost its binding mint a new book
-// (记忆册-<timestamp> × N). Preference order: chat id, chat integrity,
+// (记忆册-<timestamp> × N). Preference order: chat integrity, chat id,
 // character name + first-message date, then the fixed name 记忆册.
 // Returns { base, deterministic } — deterministic means the name itself
 // identifies this chat, so an existing book with that exact name can be
@@ -2945,8 +2980,12 @@ let chatId = '';
 try {
 chatId = typeof context.getCurrentChatId === 'function'? String(context.getCurrentChatId() || ''): '';
 } catch (e) { /* noop */}
-if (clean(chatId)) return { base: `记忆册-${clean(chatId)}`, deterministic: true };
+// Integrity first: a branch can keep the same chat id, and naming by
+// chat id would re-claim the parent chat's book after branch unbinding.
+// Existing chats keep their recorded lorebookName, so this only affects
+// first creation and branches.
 if (clean(meta.integrity)) return { base: `记忆册-${clean(meta.integrity)}`, deterministic: true };
+if (clean(chatId)) return { base: `记忆册-${clean(chatId)}`, deterministic: true };
 let charName = clean(context && context.name2);
 if (!charName && context && Array.isArray(context.characters)
 && context.characters[context.characterId]) {
@@ -2965,7 +3004,7 @@ return { base: '记忆册', deterministic: false };
 // Uses the chat lore slot (chatMetadata.world_info, METADATA_KEY in
 // world-info.js); creates and binds a book when the chat has none.
 // Layered books mirror the spine; the rest rides cm_live per generation.
-async function syncLorebookEntry(context, book, settings) {
+async function syncLorebookEntryNow(context, book, settings) {
 // Disabled means hands off entirely: no creating a lorebook, no binding
 // chatMetadata.world_info, no touching book.lorebookName. (Previously the
 // switch only disabled the entry, so a disabled plugin kept minting
@@ -2980,56 +3019,78 @@ let names = [];
 try { names = context.getWorldInfoNames() || [];} catch (e) { /* keep empty */}
 
 let lorebookName = '';
+let data = null;
 const { base, deterministic } = stableLorebookBase(context, book);
-if (meta && typeof meta.world_info === 'string' && names.includes(meta.world_info)) {
-lorebookName = meta.world_info;
-} else if (book.lorebookName && names.includes(book.lorebookName)) {
-lorebookName = book.lorebookName;
+// Claim order for one chat = one book: (1) the name recorded on this
+// chat's book, (2) a memory book already bound in the chat lore slot,
+// (3) this chat's deterministic name. A non-memory book bound by the
+// user is never claimed or written into; it is left untouched and the
+// memory book takes the slot only when it is created/claimed below.
+const candidates = [];
+for (const candidate of [book.lorebookName, meta && meta.world_info,
+deterministic ? base : '']) {
+if (isMemoryBookName(candidate) && !candidates.includes(candidate)) {
+candidates.push(candidate);
+}
+}
+for (const candidate of candidates) {
+if (names.includes(candidate)) { lorebookName = candidate; break; }
+// Name list can lag behind storage; a loadable book is claimable even
+// when getWorldInfoNames has not caught up. Never wipe it by creating
+// an empty book over the same name.
+try { data = await context.loadWorldInfo(candidate); } catch (e) { data = null; }
+if (data && typeof data === 'object') { lorebookName = candidate; break; }
+data = null;
+}
+if (lorebookName) {
 if (meta) meta.world_info = lorebookName;
-} else if (deterministic && names.includes(base)) {
-// Binding was lost (metadata not saved / book unbound) but a book with
-// this chat's deterministic name already exists: re-bind it instead of
-// minting another one. Non-deterministic names are never re-bound this
-// way — an existing 记忆册 may belong to a different chat.
-lorebookName = base;
-if (meta) meta.world_info = lorebookName;
+if (book.lorebookName !== lorebookName) {
+book.lorebookName = lorebookName;
+book.entryUid = null;
+persistBook(context);
+}
 } else {
-// Create. If this chat previously had a book that was deleted, recreate
-// it under the exact same name (book.lorebookName first, then the bound
-// meta.world_info) so delete/recreate cycles stay stable instead of
-// accumulating numbered/timestamped copies.
-const remembered = (book.lorebookName && String(book.lorebookName))
-|| (meta && typeof meta.world_info === 'string' && meta.world_info.startsWith('记忆册')
-? meta.world_info: '');
-lorebookName = remembered || (deterministic? base: uniqueLorebookName(context, base));
-await context.saveWorldInfo(lorebookName, { entries: {}}, true);
+// Create exactly once under a remembered/deterministic name so
+// delete/recreate cycles stay stable instead of accumulating copies.
+const remembered = candidates[0] || '';
+lorebookName = remembered || (deterministic ? base : uniqueLorebookName(context, base));
+await context.saveWorldInfo(lorebookName, { entries: {} }, true);
 try {
 if (typeof context.updateWorldInfoList === 'function') await context.updateWorldInfoList();
-} catch (e) { warn('updateWorldInfoList failed:', e);}
+} catch (e) { warn('updateWorldInfoList failed:', e); }
 if (meta) meta.world_info = lorebookName;
 book.lorebookName = lorebookName;
 book.entryUid = null;
 persistBook(context);
 }
 
-const data = await context.loadWorldInfo(lorebookName);
+if (!data) data = await context.loadWorldInfo(lorebookName);
 if (!data || typeof data!== 'object') {
 warn('loadWorldInfo returned nothing for', lorebookName);
 return false;
 }
 if (!data.entries || typeof data.entries!== 'object') data.entries = {};
 
+// One book, one entry: keep the recorded uid when it is still a memory
+// entry (else the lowest memory uid), delete every other memory entry
+// left by older versions/races, and leave non-memory entries untouched.
+const memoryUids = Object.entries(data.entries)
+.filter(([, entry]) => isMemoryEntry(entry))
+.map(([key]) => Number(key))
+.filter((n) => Number.isInteger(n))
+.sort((a, b) => a - b);
 let uid = null;
-if (book.entryUid!== null && data.entries[book.entryUid] && data.entries[book.entryUid].comment === ENTRY_COMMENT) {
-uid = book.entryUid;
-} else {
-for (const [key, entry] of Object.entries(data.entries)) {
-if (entry && entry.comment === ENTRY_COMMENT) { uid = Number(key); break;}
+if (book.entryUid !== null && memoryUids.includes(Number(book.entryUid))) {
+uid = Number(book.entryUid);
+} else if (memoryUids.length) {
+uid = memoryUids[0];
 }
-}
-if (uid === null ||!Number.isInteger(uid)) {
+if (uid === null) {
 uid = 0;
 while (uid in data.entries) uid += 1;
+}
+for (const dupUid of memoryUids) {
+if (dupUid !== uid) delete data.entries[dupUid];
 }
 
 const body = isLayered(book, settings)
@@ -3043,6 +3104,21 @@ book.entryUid = uid;
 await context.saveWorldInfo(lorebookName, data, true);
 persistBook(context);
 return true;
+}
+
+// Serialize syncs per context: panel toggles, extraction and rollback can
+// fire sync concurrently, and interleaved load/save cycles are how
+// duplicate books/entries were born. Each call still runs with its own
+// book/settings; they simply never overlap.
+const syncQueues = new WeakMap();
+function syncLorebookEntry(context, book, settings) {
+if (!context || (typeof context !== 'object' && typeof context !== 'function')) {
+return syncLorebookEntryNow(context, book, settings);
+}
+const previous = syncQueues.get(context) || Promise.resolve();
+const run = previous.catch(() => {}).then(() => syncLorebookEntryNow(context, book, settings));
+syncQueues.set(context, run);
+return run;
 }
 
 // ---------- generation backends ----------
