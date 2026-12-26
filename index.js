@@ -1,4 +1,4 @@
-// 记忆册 (Memory Book) v0.4.7 — a long-term memory extension for
+// 记忆册 (Memory Book) v0.4.8 — a long-term memory extension for
 // SillyTavern / TauriTavern.
 //
 // One chat, one book. The book lives in chat metadata as structured items
@@ -3231,41 +3231,74 @@ function isMemoryBookName(name) {
 return typeof name === 'string' && name.startsWith('记忆册');
 }
 
-// Stable per-chat lorebook base name. Never use the current time: a
-// timestamp suffix made every sync that lost its binding mint a new book
-// (记忆册-<timestamp> × N). Preference order: chat integrity, chat id,
-// character name + first-message date, then the fixed name 记忆册.
+// Stable per-chat lorebook base name, readable in the world-book list:
+// 记忆册-<角色名>-<开局日期>-<短后缀>, e.g. 记忆册-朱志鑫-2026-12-26-a3f9c2.
+// The short suffix is a hash of the chat identity (integrity first, then
+// chat id): same chat always recomputes the same name (lost binding
+// re-binds the same book), while another chat with the same character
+// and start date — or a branch, which gets a new integrity — lands on a
+// different suffix instead of claiming this chat's book. Never use the
+// current time or the full uuid: timestamps minted a new book per sync
+// and 记忆册-<uuid> was unreadable in the list.
 // Returns { base, deterministic } — deterministic means the name itself
 // identifies this chat, so an existing book with that exact name can be
-// safely re-bound; without one, creation is deferred (see sync)
-// rather than minting a generic name the next sync would duplicate.
+// safely re-bound; without a stable identity AND a start date, creation
+// is deferred (see sync) rather than minting a fallback name the next
+// sync would duplicate. Books created under older names (记忆册-<uuid>
+// etc.) are unaffected: sync claims the recorded/bound name before ever
+// consulting this base.
 function stableLorebookBase(context, book) {
 const meta = (context && context.chatMetadata) || {};
 const clean = (value) => String(value || '')
-.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 64);
+.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim();
 let chatId = '';
 try {
-chatId = typeof context.getCurrentChatId === 'function'? String(context.getCurrentChatId() || ''): '';
-} catch (e) { /* noop */}
-// Integrity first: a branch can keep the same chat id, and naming by
+chatId = typeof context.getCurrentChatId === 'function' ? String(context.getCurrentChatId() || '') : '';
+} catch (e) { /* noop */ }
+// Integrity first: a branch can keep the same chat id, and hashing the
 // chat id would re-claim the parent chat's book after branch unbinding.
-// Existing chats keep their recorded lorebookName, so this only affects
-// first creation and branches.
-if (clean(meta.integrity)) return { base: `记忆册-${clean(meta.integrity)}`, deterministic: true };
-if (clean(chatId)) return { base: `记忆册-${clean(chatId)}`, deterministic: true };
+const identity = clean(meta.integrity) || clean(chatId);
+if (!identity) return { base: '记忆册', deterministic: false };
 let charName = clean(context && context.name2);
 if (!charName && context && Array.isArray(context.characters)
 && context.characters[context.characterId]) {
 charName = clean(context.characters[context.characterId].name);
 }
+// Chat ids look like "<角色名> - 2026-12-26 ..."; fallback source for
+// the readable parts when name2 / first message are missing.
+const chatIdDate = chatId.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+if (!charName && chatIdDate) {
+charName = clean(chatId.slice(0, chatIdDate.index).replace(/[-–—\s]+$/, ''));
+}
 const chat = getChat(context);
-const firstDate = chat.length? clean(chat[0] && chat[0].send_date): '';
-if (charName && firstDate) {
-return { base: `记忆册-${charName}-${firstDate}`, deterministic: true };
+let startDate = '';
+const rawDate = chat.length ? chat[0] && chat[0].send_date : '';
+const rawMatch = String(rawDate || '').match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+if (rawMatch) {
+startDate = `${rawMatch[1]}-${rawMatch[2].padStart(2, '0')}-${rawMatch[3].padStart(2, '0')}`;
+} else if (rawDate) {
+const parsed = new Date(rawDate);
+if (!Number.isNaN(parsed.getTime())) {
+const pad = (n) => String(n).padStart(2, '0');
+startDate = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}`;
 }
-if (charName) return { base: `记忆册-${charName}`, deterministic: false };
-return { base: '记忆册', deterministic: false };
 }
+if (!startDate && chatIdDate) {
+startDate = `${chatIdDate[1]}-${chatIdDate[2].padStart(2, '0')}-${chatIdDate[3].padStart(2, '0')}`;
+}
+// No start date yet = chat still loading or no message sent; defer
+// instead of locking in a dateless name the dated sync would duplicate.
+if (!startDate) return { base: '记忆册', deterministic: false };
+let hash = 0x811c9dc5;
+for (let i = 0; i < identity.length; i += 1) {
+hash ^= identity.charCodeAt(i);
+hash = Math.imul(hash, 0x01000193);
+}
+const suffix = (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6);
+const label = (charName || '聊天').slice(0, 24);
+return { base: `记忆册-${label}-${startDate}-${suffix}`, deterministic: true };
+}
+
 
 // Ensure a chat-bound lorebook exists and mirror the book into its entry.
 // Uses the chat lore slot (chatMetadata.world_info, METADATA_KEY in
@@ -3339,7 +3372,7 @@ persistBook(context);
 // name. With no stable identity yet (new chat still loading:
 // integrity/chat id/first message not populated) defer instead of
 // minting the generic 记忆册 / 记忆册-2 fallback — the next sync,
-// once identity exists, would mint 记忆册-<integrity> as well and
+// once identity exists, would mint the readable dated name as well and
 // one chat would own several books.
 const remembered = candidates[0] || '';
 if (!remembered && !deterministic) {
@@ -3602,6 +3635,10 @@ persistBook(context);
 }
 const eligible = eligibleCount(context, settings);
 const pendingRounds = Math.floor((eligible - book.cursor) / 2);
+// Keep the panel count live even when nothing is due for extraction yet;
+// without this it stays frozen at whatever it showed when first opened
+// (e.g. "聊天共 2 条" while the chat has already grown past that).
+refreshPanelStatus();
 if (pendingRounds <= 0) return;
 if (pendingRounds >= settings.smallEveryRounds) {
 // Aligned counting: the Nth extraction is a big summary instead of
