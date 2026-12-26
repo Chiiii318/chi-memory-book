@@ -6978,10 +6978,11 @@ panel.parentNode.insertBefore(panelPlaceholder, panel);
 }
 const overlay = document.createElement('div');
 overlay.id = OVERLAY_ID;
-overlay.innerHTML = '<div class="cm-overlay-head"><b>记忆册</b><button type="button" class="cm-overlay-close" aria-label="关闭">✕</button></div><div class="cm-overlay-body"></div>';
+overlay.innerHTML = '<div class="cm-overlay-head"><b>记忆册</b><button type="button" class="cm-overlay-close" aria-label="关闭记忆册">✕</button></div><div class="cm-overlay-body"></div><button type="button" class="cm-overlay-exit" aria-label="退出记忆册">退出</button>';
 overlay.querySelector('.cm-overlay-body').appendChild(panel);
 document.body.appendChild(overlay);
 overlay.querySelector('.cm-overlay-close').addEventListener('click', closeFullscreenPanel);
+overlay.querySelector('.cm-overlay-exit').addEventListener('click', closeFullscreenPanel);
 const drawerContent = panel.querySelector('.inline-drawer-content');
 if (drawerContent) drawerContent.style.display = '';
 syncPanelFromSettings();
@@ -7036,6 +7037,8 @@ ballDrag = null;
 if (wasMoved) {
 const pos = placeBall(ball, { x: ball.offsetLeft, y: ball.offsetTop });
 saveBallPosition(pos);
+} else if (document.getElementById(OVERLAY_ID)) {
+closeFullscreenPanel();
 } else {
 openFullscreenPanel();
 }

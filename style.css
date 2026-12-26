@@ -153,7 +153,7 @@
     margin: 4px 0;
 }
 
-/* Floating ball + fullscreen panel (0.6.3). White ball, black open-book
+/* Floating ball + fullscreen panel (0.6.3, exit fix 0.6.4). White ball, black open-book
    glyph (Chi's pick); iOS-style black/white fullscreen panel. Ball and
    overlay sit above chat, below tavern system popups. */
 #chi_memory_ball {
@@ -167,7 +167,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    z-index: 2900;
+    z-index: 3200;
     touch-action: none;
     cursor: pointer;
     padding: 0;
@@ -191,18 +191,36 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 18px 20px 10px;
+    padding: 18px 76px 10px 20px;
 }
 #chi_memory_overlay .cm-overlay-head b { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
 #chi_memory_overlay .cm-overlay-close {
-    width: 34px; height: 34px; border-radius: 50%;
-    border: 1px solid rgba(0,0,0,0.08); background: #fff; color: #111;
-    box-shadow: 0 1px 6px rgba(0,0,0,0.12);
-    font-size: 15px; cursor: pointer; flex: 0 0 auto;
+    position: fixed;
+    top: calc(max(env(safe-area-inset-top), 12px) + 52px);
+    right: 16px;
+    z-index: 3300;
+    width: 44px; height: 44px; border-radius: 50%;
+    border: 1px solid rgba(0,0,0,0.14); background: #fff; color: #111;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.2);
+    font-size: 18px; line-height: 1; cursor: pointer; flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    -webkit-tap-highlight-color: transparent;
 }
+#chi_memory_overlay .cm-overlay-exit {
+    position: fixed;
+    left: 16px; right: 16px;
+    bottom: calc(max(env(safe-area-inset-bottom), 12px) + 12px);
+    z-index: 3300;
+    height: 52px; border-radius: 999px;
+    border: none; background: #111; color: #fff;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+    font-size: 17px; font-weight: 600; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+#chi_memory_overlay .cm-overlay-exit:active { transform: scale(0.98); }
 #chi_memory_overlay .cm-overlay-body {
     flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch;
-    padding: 4px 16px 28px; box-sizing: border-box;
+    padding: 4px 16px 104px; box-sizing: border-box;
 }
 #chi_memory_overlay #chi_memory_settings .inline-drawer-toggle { display: none; }
 #chi_memory_overlay #chi_memory_settings .inline-drawer-content { display: block !important; }
