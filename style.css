@@ -152,3 +152,107 @@
     box-sizing: border-box;
     margin: 4px 0;
 }
+
+/* Floating ball + fullscreen panel (0.6.3). White ball, black open-book
+   glyph (Chi's pick); iOS-style black/white fullscreen panel. Ball and
+   overlay sit above chat, below tavern system popups. */
+#chi_memory_ball {
+    position: fixed;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 0, 0, 0.14);
+    background: #fff;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255,255,255,0.6);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 2900;
+    touch-action: none;
+    cursor: pointer;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+}
+#chi_memory_ball:active { transform: scale(0.94); }
+#chi_memory_overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 3000;
+    background: #f5f5f7;
+    color: #111;
+    display: flex;
+    flex-direction: column;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    box-sizing: border-box;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+#chi_memory_overlay .cm-overlay-head {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 18px 20px 10px;
+}
+#chi_memory_overlay .cm-overlay-head b { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+#chi_memory_overlay .cm-overlay-close {
+    width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid rgba(0,0,0,0.08); background: #fff; color: #111;
+    box-shadow: 0 1px 6px rgba(0,0,0,0.12);
+    font-size: 15px; cursor: pointer; flex: 0 0 auto;
+}
+#chi_memory_overlay .cm-overlay-body {
+    flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch;
+    padding: 4px 16px 28px; box-sizing: border-box;
+}
+#chi_memory_overlay #chi_memory_settings .inline-drawer-toggle { display: none; }
+#chi_memory_overlay #chi_memory_settings .inline-drawer-content { display: block !important; }
+#chi_memory_overlay #chi_memory_settings .inline-drawer-content > * {
+    background: #fff; border-radius: 16px; padding: 12px 14px; margin: 0 0 10px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.05); color: #111; box-sizing: border-box;
+}
+#chi_memory_overlay #chi_memory_settings .cm-hint { background: transparent; box-shadow: none; color: #666; padding: 2px 6px; }
+#chi_memory_overlay #chi_memory_settings .cm-status { font-size: 14px; line-height: 1.65; opacity: 1; }
+#chi_memory_overlay #chi_memory_settings input[type="text"],
+#chi_memory_overlay #chi_memory_settings input[type="password"],
+#chi_memory_overlay #chi_memory_settings input[type="number"],
+#chi_memory_overlay #chi_memory_settings select,
+#chi_memory_overlay #chi_memory_settings textarea {
+    background: #f5f5f7; color: #111; border: 1px solid rgba(0,0,0,0.1); border-radius: 10px;
+}
+#chi_memory_overlay #chi_memory_settings .menu_button {
+    background: #111; color: #fff; border: none; border-radius: 999px;
+    padding: 8px 16px; font-size: 14px; cursor: pointer;
+}
+#chi_memory_overlay #chi_memory_settings .cm-diff-row { border-top: 1px solid rgba(0,0,0,0.08); }
+#chi_memory_overlay #chi_memory_settings summary { font-weight: 600; }
+
+/* better-ui/motion polish: layered shadow + transparent border (forced-colors),
+   press 0.96/150ms ease-out, panel enter 350ms from scale .99, reduced-motion safe. */
+#chi_memory_ball {
+    color: #111;
+    border: 1px solid transparent;
+    box-shadow: 0 0 0 1px oklch(0 0 0 / 0.1), 0 2px 6px rgba(0,0,0,0.12), 0 8px 24px rgba(0,0,0,0.14);
+    transition: transform 150ms ease-out, box-shadow 150ms ease-out;
+}
+#chi_memory_ball::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; }
+#chi_memory_ball:active { transform: scale(0.96); }
+@media (hover: hover) {
+    #chi_memory_ball:hover { box-shadow: 0 0 0 1px oklch(0 0 0 / 0.14), 0 4px 10px rgba(0,0,0,0.14), 0 12px 32px rgba(0,0,0,0.16); }
+}
+#chi_memory_overlay { animation: cm-panel-in 350ms cubic-bezier(0.2, 0, 0, 1); }
+@keyframes cm-panel-in { from { opacity: 0; transform: scale(0.99); } to { opacity: 1; transform: scale(1); } }
+#chi_memory_overlay .cm-overlay-head {
+    position: sticky; top: 0; z-index: 1;
+    background: rgba(245, 245, 247, 0.82);
+    -webkit-backdrop-filter: blur(20px) saturate(1.6);
+    backdrop-filter: blur(20px) saturate(1.6);
+}
+#chi_memory_overlay .cm-overlay-body { overscroll-behavior: contain; scroll-padding-top: 72px; }
+#chi_memory_overlay #chi_memory_settings .inline-drawer-content > * { margin-bottom: 12px; }
+#chi_memory_overlay .cm-overlay-close { transition: transform 150ms ease-out; -webkit-tap-highlight-color: transparent; }
+#chi_memory_overlay .cm-overlay-close:active { transform: scale(0.96); }
+#chi_memory_overlay #chi_memory_settings .menu_button { min-height: 40px; transition: transform 150ms ease-out, opacity 150ms ease-out; -webkit-tap-highlight-color: transparent; }
+#chi_memory_overlay #chi_memory_settings .menu_button:active { transform: scale(0.96); }
+@media (prefers-reduced-motion: reduce) {
+    #chi_memory_overlay { animation: none; }
+}
