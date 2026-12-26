@@ -1051,7 +1051,7 @@ if (context && typeof context.saveSettingsDebounced === 'function') context.save
 function emptyBook() {
 return {
 version: 4,
-chatEnabled: true, // per-chat switch: false = this chat only, no book/inject/extract
+chatEnabled: false, // per-chat switch (0.5.1): new chats default OFF, manual opt-in only
 owner: '', // chatMetadata.integrity of the chat this book belongs to
 status: '', // current-status plain text (four lines + tombstones)
 items: {}, // id -> {id, mod, text, born, seen, lock?, hist?, awaySince?, where?, back?, trig?}
@@ -1526,9 +1526,29 @@ for (const side of [ch.before, ch.after]) if (side) { side.id = swapId(side.id);
 return book;
 }
 
+// Traces that a chat was already using memory before the per-chat
+// switch existed (pre-0.5.0 books have no chatEnabled field).
+function bookHasLegacyUse(book) {
+if (!book || typeof book !== 'object') return false;
+if (typeof book.lorebookName === 'string' && book.lorebookName) return true;
+if (book.entryUid !== undefined && book.entryUid !== null) return true;
+if (Number(book.cursor) > 0) return true;
+if (typeof book.status === 'string' && book.status.trim()) return true;
+if (book.items && typeof book.items === 'object' && Object.keys(book.items).length) return true;
+if (book.modules && typeof book.modules === 'object'
+&& Object.values(book.modules).some((v) => typeof v === 'string' && v.trim())) return true;
+if (Number(book.updatedAt) > 0 || Number(book.lastExtractAt) > 0) return true;
+if (Array.isArray(book.log) && book.log.length) return true;
+if (Array.isArray(book.hiddenByUs) && book.hiddenByUs.length) return true;
+return false;
+}
+
 function ensureBookShape(book) {
 const fresh = emptyBook();
 for (const key of Object.keys(fresh)) {
+// chatEnabled is resolved below: filling it from fresh (false) here
+// would erase the unset-vs-explicit distinction legacy books need.
+if (key === 'chatEnabled') continue;
 if (book[key] === undefined) book[key] = fresh[key];
 }
 if (!book.items || typeof book.items!== 'object') book.items = {};
@@ -1541,7 +1561,19 @@ if (!book.replayCache || typeof book.replayCache!== 'object') book.replayCache =
 if (!book.replayCache.vectors || typeof book.replayCache.vectors!== 'object') book.replayCache.vectors = {};
 if (typeof book.status!== 'string') book.status = '';
 if (typeof book.owner!== 'string') book.owner = '';
-book.chatEnabled = book.chatEnabled !== false;
+// 0.5.1: new chats default OFF (manual opt-in). Distinguish unset from
+// explicitly on/off: a pre-0.5.0 book has no chatEnabled field at all,
+// but if it already carries memory (book name / content / cursor /
+// extraction traces) that chat was already using memory — keep it on
+// so the current game is not switched off by the upgrade. An unset
+// book with no traces is a chat that never used memory: default off.
+// Explicit true/false (0.5.0 toggle, or a book created by emptyBook)
+// is always respected as-is.
+if (book.chatEnabled === undefined) {
+book.chatEnabled = bookHasLegacyUse(book);
+} else {
+book.chatEnabled = book.chatEnabled === true;
+}
 book.cursor = clampInt(book.cursor, 0, Number.MAX_SAFE_INTEGER, 0);
 return book;
 }
@@ -1595,10 +1627,14 @@ return;
 persistBook(context);
 }
 
-// Per-chat switch (0.5.0): stored on this chat's book in chat metadata,
-// so toggling one chat never touches another. Default on for old chats.
+// Per-chat switch (0.5.0, default off since 0.5.1): stored on this
+// chat's book in chat metadata, so toggling one chat never touches
+// another. New chats start off; only a manual opt-in (or a legacy
+// book already in use, resolved in ensureBookShape) turns it on.
 function chatMemoryEnabled(book) {
-return !book || book.chatEnabled !== false;
+if (!book) return false;
+if (book.chatEnabled === undefined) return bookHasLegacyUse(book);
+return book.chatEnabled === true;
 }
 function memoryActive(settings, book) {
 return Boolean(settings && settings.enabled) && chatMemoryEnabled(book);
@@ -3651,7 +3687,7 @@ if (generating &&!manual) return false;
 let book = getBook(context);
 if (!book) return false;
 if (!chatMemoryEnabled(book)) {
-if (manual) toast('info', '当前聊天已关闭记忆册，不提炼（面板里可单独打开）');
+if (manual) toast('info', '当前聊天未启用记忆册（新聊天默认关），不提炼；面板里勾选「当前聊天使用记忆册」才启用');
 return false;
 }
 checkHistory(context, book);
@@ -3865,7 +3901,7 @@ return `
 </label>
 <label class="checkbox_label" for="cm_chat_enabled">
 <input id="cm_chat_enabled" type="checkbox" />
-<span>当前聊天使用记忆册（只管这个聊天；关掉不建书、不注入、不提炼，其他聊天不受影响）</span>
+<span>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</span>
 </label>
 <label class="checkbox_label" for="cm_hide_extracted">
 <input id="cm_hide_extracted" type="checkbox" />
@@ -3978,7 +4014,7 @@ set('cm_enabled', 'checked', settings.enabled);
 const ctx = getContextSafe();
 const hasChat = Boolean(ctx && getChat(ctx).length);
 const chatBook = hasChat ? getBook(ctx) : null;
-set('cm_chat_enabled', 'checked', chatBook ? chatMemoryEnabled(chatBook) : true);
+set('cm_chat_enabled', 'checked', chatBook ? chatMemoryEnabled(chatBook) : false);
 set('cm_chat_enabled', 'disabled', !hasChat);
 }
 set('cm_hide_extracted', 'checked', settings.hideExtracted);
@@ -4021,7 +4057,7 @@ const pendingRounds = Math.max(0, Math.floor((eligible - book.cursor) / 2));
 const lockCount = lockedItems(book).length;
 const chatOn = chatMemoryEnabled(book);
 const lines = [
-`当前聊天记忆册：${chatOn ? '开' : '关（本聊天不建书、不注入、不提炼，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
+`当前聊天记忆册：${chatOn ? '开' : '关（新聊天默认关；本聊天不建书、不注入、不提炼，手动勾选上面的开关才启用，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
 `聊天共 ${chat.length} 条消息（约 ${Math.floor(chat.length / 2)} 轮），已提炼到第 ${book.cursor} 条，保留最近 ${settings.keepRecentRounds} 轮原文，待提炼约 ${pendingRounds} 轮（满 ${settings.smallEveryRounds} 轮自动提炼）。`,
 `已完成 ${book.smallsSinceBig || 0}/${settings.bigEverySmalls} 次小提炼，下一次${(book.smallsSinceBig || 0) >= settings.bigEverySmalls - 1 ? '是大总结' : '是小提炼'}。`,
 !chatOn ? '注入世界书：无（当前聊天已关闭）' : book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
