@@ -1,4 +1,4 @@
-// 记忆册 (Memory Book) v0.4.9 — a long-term memory extension for
+// 记忆册 (Memory Book) v0.5.2 — a long-term memory extension for
 // SillyTavern / TauriTavern.
 //
 // One chat, one book. The book lives in chat metadata as structured items
@@ -934,6 +934,8 @@ promptSmall: '', // empty = built-in v0.4 small prompt
 promptBig: '', // empty = built-in v0.4 big prompt
 promptCognition: '', // empty = built-in v0.4 cognition prompt
 prompt: '', // legacy v0.1 single prompt, kept only for migration
+enabledChats: [], // 0.5.2: chat keys Chi picked in the chat list (global)
+disabledChats: [], // 0.5.2: chat keys explicitly unpicked; wins on open
 modules: { status: true, cognition: true, people: true, relations: true, infogap: true, suspense: true, debts: true, timeline: true, items: true, resolved: true, forbidden: true},
 });
 
@@ -1031,6 +1033,11 @@ for (const key of ['subApiUrl', 'subApiKey', 'subApiModel', 'promptSmall', 'prom
 if (typeof merged[key]!== 'string') merged[key] = '';
 }
 if (!merged.wordBudget.trim()) merged.wordBudget = defaultSettings.wordBudget;
+for (const key of ['enabledChats', 'disabledChats']) {
+merged[key] = Array.isArray(merged[key])
+? [...new Set(merged[key].filter((v) => typeof v === 'string' && v))]
+: [];
+}
 settingsCache = merged;
 return settingsCache;
 }
@@ -1639,6 +1646,176 @@ return book.chatEnabled === true;
 function memoryActive(settings, book) {
 return Boolean(settings && settings.enabled) && chatMemoryEnabled(book);
 }
+
+// ---------- chat selection list (0.5.2) ----------
+// Chi picks WHICH chats use memory from a panel list of every chat,
+// not only the open one. TT has no API to rewrite another chat's
+// metadata (getContext exposes only the current chatMetadata), so the
+// pick lives in global settings as chat keys; opening a chat applies
+// its pick to that chat's book (applyChatSelection, called on
+// CHAT_CHANGED and at lorebook sync). Listing chats: characters come
+// from context.characters and each character's chats from
+// POST /api/characters/chats {avatar_url} (same route TT's own past-
+// chat list / bookmarks use; returns file_name/last_mes/message_count),
+// groups from context.groups[].chats. A key is owner + chat file name
+// (the file name survives metadata loss; renaming a chat changes its
+// key, so a renamed chat needs re-picking — its book content is safe
+// in its metadata and legacy-trace adoption re-enables it on open).
+function normalizeChatFileName(name) {
+return String(name || '').replace(/\.jsonl$/i, '').trim();
+}
+function chatKeyFor({ avatar, groupId, chatId } = {}) {
+const file = normalizeChatFileName(chatId);
+if (!file) return '';
+if (groupId !== undefined && groupId !== null && String(groupId) !== '') {
+return `group:${String(groupId)}|${file}`;
+}
+if (avatar) return `char:${String(avatar)}|${file}`;
+return '';
+}
+function currentChatKey(context) {
+if (!context) return '';
+let chatId = '';
+try {
+chatId = typeof context.getCurrentChatId === 'function'
+? String(context.getCurrentChatId() || '') : String(context.chatId || '');
+} catch (e) { chatId = String(context.chatId || ''); }
+if (context.groupId !== undefined && context.groupId !== null && String(context.groupId) !== '') {
+return chatKeyFor({ groupId: context.groupId, chatId });
+}
+const character = Array.isArray(context.characters)
+? context.characters[context.characterId] : null;
+return chatKeyFor({ avatar: character && character.avatar, chatId });
+}
+function selectionState(settings, key) {
+if (!settings || !key) return null;
+if (Array.isArray(settings.disabledChats) && settings.disabledChats.includes(key)) return false;
+if (Array.isArray(settings.enabledChats) && settings.enabledChats.includes(key)) return true;
+return null;
+}
+function setChatSelection(settings, key, enabled) {
+if (!settings || !key) return false;
+for (const listKey of ['enabledChats', 'disabledChats']) {
+if (!Array.isArray(settings[listKey])) settings[listKey] = [];
+settings[listKey] = settings[listKey].filter((v) => v !== key);
+}
+settings[enabled ? 'enabledChats' : 'disabledChats'].push(key);
+return true;
+}
+// Apply the global pick to the open chat's book. Explicit pick wins
+// over the book flag (that is how unpicking another chat turns it off
+// when next opened, entry disabled by sync). No pick yet: a book
+// already on (manual toggle / legacy traces) is adopted into the
+// enabled list so the panel list shows it ticked; a book off stays
+// off (default-off, 0.5.1) and is not recorded either way.
+function applyChatSelection(context, book, settings) {
+const key = currentChatKey(context);
+if (!key || !book || !settings) return false;
+const picked = selectionState(settings, key);
+if (picked !== null) {
+if (book.chatEnabled !== picked) { book.chatEnabled = picked; return true; }
+return false;
+}
+if (chatMemoryEnabled(book)) {
+setChatSelection(settings, key, true);
+saveSettings();
+}
+return false;
+}
+function parseCharacterChats(data, character) {
+const rows = Array.isArray(data) ? data
+: (data && typeof data === 'object' && !data.error ? Object.values(data) : []);
+const entries = [];
+for (const row of rows) {
+if (!row || typeof row !== 'object') continue;
+const chatName = normalizeChatFileName(row.file_name || row.file_id || '');
+if (!chatName) continue;
+entries.push({
+key: chatKeyFor({ avatar: character && character.avatar, chatId: chatName }),
+ownerName: String((character && character.name) || ''),
+chatName,
+lastMes: row.last_mes || row.last_message_date || '',
+messageCount: Number(row.message_count ?? row.chat_items ?? 0) || 0,
+isGroup: false,
+});
+}
+return entries.filter((e) => e.key);
+}
+function groupChatEntries(groups) {
+const entries = [];
+for (const group of Array.isArray(groups) ? groups : []) {
+if (!group || group.id === undefined) continue;
+for (const chatId of Array.isArray(group.chats) ? group.chats : []) {
+const chatName = normalizeChatFileName(chatId);
+if (!chatName) continue;
+entries.push({
+key: chatKeyFor({ groupId: group.id, chatId: chatName }),
+ownerName: String(group.name || '群聊'),
+chatName,
+lastMes: '',
+messageCount: 0,
+isGroup: true,
+});
+}
+}
+return entries;
+}
+// Annotate + sort: current chat first, then picked, then most recent.
+function buildChatListEntries(entries, { currentKey = '', settings = null, currentEnabled = false } = {}) {
+const seen = new Set();
+const list = [];
+for (const entry of Array.isArray(entries) ? entries : []) {
+if (!entry || !entry.key || seen.has(entry.key)) continue;
+seen.add(entry.key);
+const picked = selectionState(settings, entry.key);
+list.push({
+...entry,
+isCurrent: entry.key === currentKey,
+enabled: picked !== null ? picked : (entry.key === currentKey ? Boolean(currentEnabled) : false),
+});
+}
+const time = (e) => {
+const t = Date.parse(String(e.lastMes || '').replace(' ', 'T'));
+return Number.isNaN(t) ? 0 : t;
+};
+list.sort((a, b) => (Number(b.isCurrent) - Number(a.isCurrent))
+|| (Number(b.enabled) - Number(a.enabled))
+|| (time(b) - time(a))
+|| String(a.chatName).localeCompare(String(b.chatName)));
+return list;
+}
+async function fetchAllChatEntries(context, fetchFn) {
+const doFetch = fetchFn || (typeof fetch === 'function' ? fetch : null);
+const characters = context && Array.isArray(context.characters) ? context.characters : [];
+const entries = [...groupChatEntries(context && context.groups)];
+if (!doFetch) return entries;
+const headers = (() => {
+try {
+return typeof context.getRequestHeaders === 'function'
+? context.getRequestHeaders() : { 'Content-Type': 'application/json' };
+} catch (e) { return { 'Content-Type': 'application/json' }; }
+})();
+const queue = characters.filter((c) => c && c.avatar);
+let index = 0;
+const worker = async () => {
+while (index < queue.length) {
+const character = queue[index];
+index += 1;
+try {
+const response = await doFetch('/api/characters/chats', {
+method: 'POST',
+headers,
+body: JSON.stringify({ avatar_url: character.avatar }),
+});
+if (!response || !response.ok) continue;
+entries.push(...parseCharacterChats(await response.json(), character));
+} catch (e) { warn('list chats failed for', character.name, e); }
+}
+};
+await Promise.all(Array.from({ length: Math.min(4, queue.length) }, worker));
+return entries;
+}
+
 
 function renderItemLine(item) {
 // 📌 marks locked lines in every rendering (editor, prompt, injection).
@@ -3402,6 +3579,7 @@ if (meta && meta[BOOK_META_KEY] && typeof meta[BOOK_META_KEY] === 'object'
 && meta[BOOK_META_KEY] !== book) {
 book = getBook(context);
 }
+applyChatSelection(context, book, settings);
 const active = memoryActive(settings, book);
 const readNames = () => {
 try {
@@ -3903,6 +4081,15 @@ return `
 <input id="cm_chat_enabled" type="checkbox" />
 <span>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</span>
 </label>
+<details id="cm_chat_list_wrap">
+<summary>选择使用记忆册的聊天（拉取全部聊天，勾选才用；未勾默认关）</summary>
+<div class="cm-buttons">
+<button type="button" id="cm_fetch_chats" class="menu_button">拉取聊天列表</button>
+</div>
+<input id="cm_chat_search" type="text" class="text_pole" placeholder="搜角色名或聊天名" autocomplete="off" />
+<div id="cm_chat_list_hint" class="cm-hint">点「拉取聊天列表」列出全部聊天，勾选哪局哪局用记忆；当前聊天会标明。勾了还没打开的聊天，下次打开它时生效。</div>
+<div id="cm_chat_list" class="cm-chat-list"></div>
+</details>
 <label class="checkbox_label" for="cm_hide_extracted">
 <input id="cm_hide_extracted" type="checkbox" />
 <span>隐藏已提炼楼层（生成时不发送旧楼层，靠册子记；聊天记录里仍可见，关掉自动恢复）</span>
@@ -4233,6 +4420,88 @@ button.textContent = '拉取模型';
 });
 }
 
+
+let chatListCache = [];
+function renderChatList() {
+const listEl = panelEl('cm_chat_list');
+if (!listEl) return;
+const searchEl = panelEl('cm_chat_search');
+const query = searchEl ? String(searchEl.value || '').trim().toLowerCase() : '';
+const context = getContextSafe();
+const currentKey = currentChatKey(context);
+const hasChat = Boolean(context && getChat(context).length);
+const currentEnabled = hasChat ? chatMemoryEnabled(getBook(context)) : false;
+const entries = buildChatListEntries(chatListCache, {
+currentKey, settings: getSettings(), currentEnabled,
+}).filter((e) => !query
+|| e.ownerName.toLowerCase().includes(query)
+|| e.chatName.toLowerCase().includes(query));
+if (!chatListCache.length) { listEl.innerHTML = ''; return; }
+if (!entries.length) {
+listEl.innerHTML = '<div class="cm-hint">没有符合搜索的聊天。</div>';
+return;
+}
+listEl.innerHTML = entries.map((e) => {
+const date = e.lastMes ? String(e.lastMes).slice(0, 16) : '';
+const meta = [date, e.messageCount ? `${e.messageCount} 条` : '']
+.filter(Boolean).join(' · ');
+return `<label class="checkbox_label cm-chat-row">
+<input type="checkbox" data-cm-chat-key="${escapeHtml(e.key)}" ${e.enabled ? 'checked' : ''} />
+<span>${e.isCurrent ? '【当前聊天】' : ''}${escapeHtml(e.ownerName)} · ${escapeHtml(e.chatName)}${meta ? `（${escapeHtml(meta)}）` : ''}</span>
+</label>`;
+}).join('');
+listEl.querySelectorAll('[data-cm-chat-key]').forEach((box) => {
+box.addEventListener('change', async () => {
+const key = box.getAttribute('data-cm-chat-key');
+const enabled = Boolean(box.checked);
+setChatSelection(getSettings(), key, enabled);
+saveSettings();
+const ctx = getContextSafe();
+if (ctx && key === currentChatKey(ctx) && getChat(ctx).length) {
+const book = getBook(ctx);
+book.chatEnabled = enabled;
+await persistBookNow(ctx);
+await syncHiddenFloors(ctx, book, getSettings());
+try { await syncLorebookEntry(ctx, book, getSettings()); } catch (err) { warn('chat list toggle sync failed:', err); }
+syncPanelFromSettings();
+refreshPanelStatus();
+refreshBookEditor();
+toast('info', enabled ? '当前聊天记忆册已打开' : '当前聊天记忆册已关闭，其他聊天不受影响');
+} else {
+toast('info', enabled ? '已勾选，下次打开这个聊天时启用记忆册' : '已取消勾选，下次打开这个聊天时关闭记忆册');
+}
+renderChatList();
+});
+});
+}
+async function fetchAndRenderChatList(button) {
+const hint = panelEl('cm_chat_list_hint');
+const context = getContextSafe();
+if (!context) { if (hint) hint.textContent = '拿不到酒馆上下文，拉取失败。'; return; }
+if (button) { button.disabled = true; button.textContent = '拉取中…'; }
+if (hint) hint.textContent = '正在拉取全部聊天…';
+try {
+chatListCache = await fetchAllChatEntries(context);
+const currentKey = currentChatKey(context);
+const hasChat = getChat(context).length > 0;
+const entries = buildChatListEntries(chatListCache, {
+currentKey, settings: getSettings(),
+currentEnabled: hasChat ? chatMemoryEnabled(getBook(context)) : false,
+});
+const onCount = entries.filter((e) => e.enabled).length;
+if (hint) {
+hint.textContent = entries.length
+? `共 ${entries.length} 个聊天，已勾选 ${onCount} 个。勾选哪局哪局用记忆，未勾默认关；当前聊天排最前并标明。`
+: '没拉到聊天（角色列表为空或接口没返回）。';
+}
+renderChatList();
+} catch (e) {
+warn('fetch chat list failed:', e);
+if (hint) hint.textContent = '拉取失败，稍后再试；当前聊天开关照常能用。';
+} finally {
+if (button) { button.disabled = false; button.textContent = '拉取聊天列表'; }
+}
+}
 function bindPanelEvents(panel) {
 const on = (id, event, handler) => {
 const el = panel.querySelector(`#${id}`);
@@ -4252,13 +4521,24 @@ const context = getContextSafe();
 if (!context || !getChat(context).length) { syncPanelFromSettings(); return; }
 const book = getBook(context);
 book.chatEnabled = Boolean(e.target.checked);
+setChatSelection(getSettings(), currentChatKey(context), book.chatEnabled);
+saveSettings();
 await persistBookNow(context);
 await syncHiddenFloors(context, book, getSettings());
 try { await syncLorebookEntry(context, book, getSettings()); } catch (err) { warn('chat toggle sync failed:', err); }
 toast('info', book.chatEnabled ? '当前聊天记忆册已打开' : '当前聊天记忆册已关闭，其他聊天不受影响');
 refreshPanelStatus();
 refreshBookEditor();
+renderChatList();
 });
+on('cm_fetch_chats', 'click', (e) => { fetchAndRenderChatList(e.target); });
+const chatListWrap = panel.querySelector('#cm_chat_list_wrap');
+if (chatListWrap) chatListWrap.addEventListener('toggle', () => {
+if (chatListWrap.open && !chatListCache.length) {
+fetchAndRenderChatList(panel.querySelector('#cm_fetch_chats'));
+} else if (chatListWrap.open) renderChatList();
+});
+on('cm_chat_search', 'input', () => renderChatList());
 on('cm_hide_extracted', 'change', async (e) => {
 updateSetting('hideExtracted', e.target.checked);
 const context = getContextSafe();
@@ -4373,7 +4653,9 @@ try {
 const context = getContextSafe();
 if (!context) return;
 const result = handleBranchIsolation(context);
+if (result && result.book) applyChatSelection(context, result.book, getSettings());
 syncPanelFromSettings();
+renderChatList();
 if (result && result.book) {
 if (chatMemoryEnabled(result.book)) checkHistory(context, result.book);
 await syncHiddenFloors(context, result.book, getSettings());

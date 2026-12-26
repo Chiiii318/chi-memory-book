@@ -132,3 +132,23 @@
 #chi_memory_settings .cm-diff-row .menu_button {
     margin: 4px 6px 0 0;
 }
+
+#chi_memory_settings .cm-chat-list {
+    max-height: 320px;
+    overflow-y: auto;
+    margin: 6px 0;
+}
+
+#chi_memory_settings .cm-chat-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 4px 0;
+    word-break: break-all;
+}
+
+#chi_memory_settings #cm_chat_search {
+    width: 100%;
+    box-sizing: border-box;
+    margin: 4px 0;
+}
