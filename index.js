@@ -1,4 +1,4 @@
-// 记忆册 (Memory Book) v0.4.8 — a long-term memory extension for
+// 记忆册 (Memory Book) v0.4.9 — a long-term memory extension for
 // SillyTavern / TauriTavern.
 //
 // One chat, one book. The book lives in chat metadata as structured items
@@ -1065,6 +1065,7 @@ fired: {}, // suspense id -> floor where the radar last fired
 smallsSinceBig: 0,
 pendingVerify: false, // folded history changed beyond rollback reach
 lorebookName: '',
+branchedFrom: '', // parent chat's lorebook after branch isolation; never re-claim it
 entryUid: null,
 updatedAt: 0,
 lastExtractAt: 0,
@@ -1574,6 +1575,22 @@ context.saveMetadataDebounced();
 context.saveMetadata();
 }
 } catch (e) { warn('save metadata failed:', e);}
+}
+
+// Immediate metadata save for binding/ownership changes. The debounced
+// save can be cancelled by a chat switch or lost if the app is killed
+// inside the debounce window; a lost lorebookName/world_info/owner is
+// exactly how one chat kept minting new books. TT's own chat-book
+// creation does the same (getChatBookCallback: write key, then
+// await saveMetadata()).
+async function persistBookNow(context) {
+try {
+if (context && typeof context.saveMetadata === 'function') {
+await context.saveMetadata();
+return;
+}
+} catch (e) { warn('save metadata (immediate) failed:', e); }
+persistBook(context);
 }
 
 function renderItemLine(item) {
@@ -3125,7 +3142,7 @@ const integrity = typeof meta.integrity === 'string'? meta.integrity: '';
 const decision = branchDecision(book, integrity, meta.world_info);
 if (decision.action === 'claim') {
 book.owner = integrity;
-persistBook(context);
+persistBookNow(context);
 return { book, branched: false, unbound: false, rolledBack: false};
 }
 if (decision.action!== 'branch') {
@@ -3136,6 +3153,9 @@ clone.owner = integrity;
 let unbound = false;
 if (decision.unbind) {
 delete meta.world_info;
+// Remember the parent book so sync's suffix scan cannot re-claim it
+// for the branch (same readable prefix, isolation must stick).
+clone.branchedFrom = clone.lorebookName;
 clone.lorebookName = '';
 clone.entryUid = null;
 unbound = true;
@@ -3153,7 +3173,7 @@ book.pendingVerify = true;
 toast('warning', '分支带着分叉点之后的记忆，建议手动大总结一次。');
 }
 }
-persistBook(context);
+persistBookNow(context);
 return { book, branched: true, unbound, rolledBack};
 }
 
@@ -3233,13 +3253,19 @@ return typeof name === 'string' && name.startsWith('记忆册');
 
 // Stable per-chat lorebook base name, readable in the world-book list:
 // 记忆册-<角色名>-<开局日期>-<短后缀>, e.g. 记忆册-朱志鑫-2026-12-26-a3f9c2.
-// The short suffix is a hash of the chat identity (integrity first, then
-// chat id): same chat always recomputes the same name (lost binding
+// The short suffix is a hash of the chat identity (chat id first, then
+// integrity): same chat always recomputes the same name (lost binding
 // re-binds the same book), while another chat with the same character
-// and start date — or a branch, which gets a new integrity — lands on a
-// different suffix instead of claiming this chat's book. Never use the
-// current time or the full uuid: timestamps minted a new book per sync
-// and 记忆册-<uuid> was unreadable in the list.
+// and start date lands on a different suffix instead of claiming this
+// chat's book. Chat id (the chat file name) outranks integrity because
+// integrity lives in chat metadata: if a metadata save is ever lost,
+// TT mints a fresh integrity uuid on the next chat load, and hashing
+// that minted a new book per reload (2026-12-26, Chi: 更新后还一直
+// 创建新的). The chat file name survives metadata loss, and branch /
+// bookmark chats get their own file names ("- Branch #1" etc.), so
+// they still land on a different suffix. Never use the current time
+// or the full uuid: timestamps minted a new book per sync and
+// 记忆册-<uuid> was unreadable in the list.
 // Returns { base, deterministic } — deterministic means the name itself
 // identifies this chat, so an existing book with that exact name can be
 // safely re-bound; without a stable identity AND a start date, creation
@@ -3255,10 +3281,10 @@ let chatId = '';
 try {
 chatId = typeof context.getCurrentChatId === 'function' ? String(context.getCurrentChatId() || '') : '';
 } catch (e) { /* noop */ }
-// Integrity first: a branch can keep the same chat id, and hashing the
-// chat id would re-claim the parent chat's book after branch unbinding.
-const identity = clean(meta.integrity) || clean(chatId);
-if (!identity) return { base: '记忆册', deterministic: false };
+// Chat id first (see header): integrity is only a fallback for chats
+// with no file name yet, and it can be re-minted when metadata is lost.
+const identity = clean(chatId) || clean(meta.integrity);
+if (!identity) return { base: '记忆册', deterministic: false, suffix: '' };
 let charName = clean(context && context.name2);
 if (!charName && context && Array.isArray(context.characters)
 && context.characters[context.characterId]) {
@@ -3286,17 +3312,19 @@ startDate = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.
 if (!startDate && chatIdDate) {
 startDate = `${chatIdDate[1]}-${chatIdDate[2].padStart(2, '0')}-${chatIdDate[3].padStart(2, '0')}`;
 }
-// No start date yet = chat still loading or no message sent; defer
-// instead of locking in a dateless name the dated sync would duplicate.
-if (!startDate) return { base: '记忆册', deterministic: false };
 let hash = 0x811c9dc5;
 for (let i = 0; i < identity.length; i += 1) {
 hash ^= identity.charCodeAt(i);
 hash = Math.imul(hash, 0x01000193);
 }
 const suffix = (hash >>> 0).toString(16).padStart(8, '0').slice(0, 6);
+// No start date yet = chat still loading or no message sent; defer
+// creation instead of locking in a dateless name the dated sync would
+// duplicate. The suffix is still returned so sync can re-claim an
+// existing book for this chat by suffix alone.
+if (!startDate) return { base: '记忆册', deterministic: false, suffix };
 const label = (charName || '聊天').slice(0, 24);
-return { base: `记忆册-${label}-${startDate}-${suffix}`, deterministic: true };
+return { base: `记忆册-${label}-${startDate}-${suffix}`, deterministic: true, suffix };
 }
 
 
@@ -3337,16 +3365,26 @@ try { names = context.getWorldInfoNames() || [];} catch (e) { /* keep empty */}
 
 let lorebookName = '';
 let data = null;
-const { base, deterministic } = stableLorebookBase(context, book);
+const { base, deterministic, suffix } = stableLorebookBase(context, book);
 // Claim order for one chat = one book: (1) the name recorded on this
 // chat's book, (2) a memory book already bound in the chat lore slot,
-// (3) this chat's deterministic name. A non-memory book bound by the
+// (3) an existing book carrying this chat's identity suffix (label or
+// date drifted, or metadata was lost — the suffix still identifies
+// this chat; the parent book after branch isolation is excluded),
+// (4) this chat's deterministic name. A non-memory book bound by the
 // user is never claimed or written into; it is left untouched and the
 // memory book takes the slot only when it is created/claimed below.
+const suffixMatches = suffix
+? names.filter((name) => isMemoryBookName(name)
+&& name.endsWith(`-${suffix}`) && name !== book.branchedFrom)
+: [];
 const candidates = [];
 for (const candidate of [book.lorebookName, meta && meta.world_info,
+...(suffixMatches.length ? [suffixMatches.slice().sort()[0]] : []),
+book.branchedFrom ? `${book.branchedFrom}-分支` : '',
 deterministic ? base : '']) {
-if (isMemoryBookName(candidate) && !candidates.includes(candidate)) {
+if (isMemoryBookName(candidate) && candidate !== book.branchedFrom
+&& !candidates.includes(candidate)) {
 candidates.push(candidate);
 }
 }
@@ -3359,12 +3397,16 @@ try { data = await context.loadWorldInfo(candidate); } catch (e) { data = null; 
 if (data && typeof data === 'object') { lorebookName = candidate; break; }
 data = null;
 }
+let bindingChanged = false;
 if (lorebookName) {
-if (meta) meta.world_info = lorebookName;
+if (meta && meta.world_info !== lorebookName) {
+meta.world_info = lorebookName;
+bindingChanged = true;
+}
 if (book.lorebookName !== lorebookName) {
 book.lorebookName = lorebookName;
 book.entryUid = null;
-persistBook(context);
+bindingChanged = true;
 }
 } else {
 // No claimable book. Create only under a remembered name (user
@@ -3380,6 +3422,11 @@ warn('sync deferred: chat identity not ready, no lorebook created.');
 return false;
 }
 lorebookName = remembered || base;
+// Branch whose deterministic name collides with the parent book (same
+// chat id): never create over the parent; take a branch-suffixed name.
+if (lorebookName && lorebookName === book.branchedFrom) {
+lorebookName = `${lorebookName}-分支`;
+}
 await context.saveWorldInfo(lorebookName, { entries: {} }, true);
 try {
 if (typeof context.updateWorldInfoList === 'function') await context.updateWorldInfoList();
@@ -3387,8 +3434,17 @@ if (typeof context.updateWorldInfoList === 'function') await context.updateWorld
 if (meta) meta.world_info = lorebookName;
 book.lorebookName = lorebookName;
 book.entryUid = null;
-persistBook(context);
+bindingChanged = true;
 }
+// Record ownership here too, not only on CHAT_CHANGED: a sync that
+// creates/claims the book must leave owner + binding on disk together,
+// or the next load can misread this chat as a branch / a new chat.
+const integrity = meta && typeof meta.integrity === 'string' ? meta.integrity : '';
+if (integrity && !book.owner) {
+book.owner = integrity;
+bindingChanged = true;
+}
+if (bindingChanged) await persistBookNow(context);
 
 if (!data) data = await context.loadWorldInfo(lorebookName);
 if (!data || typeof data!== 'object') {
