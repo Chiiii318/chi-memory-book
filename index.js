@@ -1,4 +1,4 @@
-// 记忆册 (Memory Book) v0.4.6 — a long-term memory extension for
+// 记忆册 (Memory Book) v0.4.7 — a long-term memory extension for
 // SillyTavern / TauriTavern.
 //
 // One chat, one book. The book lives in chat metadata as structured items
@@ -3231,27 +3231,14 @@ function isMemoryBookName(name) {
 return typeof name === 'string' && name.startsWith('记忆册');
 }
 
-function uniqueLorebookName(context, base) {
-let names = [];
-try {
-if (typeof context.getWorldInfoNames === 'function') names = context.getWorldInfoNames() || [];
-} catch (e) { warn('getWorldInfoNames failed:', e);}
-if (!names.includes(base)) return base;
-for (let i = 2; i < 100000; i++) {
-const candidate = `${base}-${i}`;
-if (!names.includes(candidate)) return candidate;
-}
-return `${base}-100000`;
-}
-
 // Stable per-chat lorebook base name. Never use the current time: a
 // timestamp suffix made every sync that lost its binding mint a new book
 // (记忆册-<timestamp> × N). Preference order: chat integrity, chat id,
 // character name + first-message date, then the fixed name 记忆册.
 // Returns { base, deterministic } — deterministic means the name itself
 // identifies this chat, so an existing book with that exact name can be
-// safely re-bound; the fixed fallback cannot, so it goes through
-// uniqueLorebookName instead of hijacking another chat's book.
+// safely re-bound; without one, creation is deferred (see sync)
+// rather than minting a generic name the next sync would duplicate.
 function stableLorebookBase(context, book) {
 const meta = (context && context.chatMetadata) || {};
 const clean = (value) => String(value || '')
@@ -3295,6 +3282,23 @@ warn('World Info API unavailable; book kept in metadata only.');
 return false;
 }
 const meta = context.chatMetadata;
+// TT's getContext() returns a NEW wrapper object on every call, and
+// chat_metadata is reassigned wholesale on chat load. A sync queued
+// against a transient/previous metadata object must not mint a book
+// for a chat that is no longer (or not yet) the current one: the
+// CHAT_CHANGED sync for the real chat will run right after.
+const current = getContextSafe();
+if (current && current.chatMetadata && meta && current.chatMetadata !== meta) {
+warn('sync skipped: chat changed before sync ran.');
+return false;
+}
+// Branch isolation / reload may have replaced the book object in
+// metadata after this sync was queued; always mirror the live book,
+// never a stale clone carrying an old lorebookName.
+if (meta && meta[BOOK_META_KEY] && typeof meta[BOOK_META_KEY] === 'object'
+&& meta[BOOK_META_KEY] !== book) {
+book = getBook(context);
+}
 let names = [];
 try { names = context.getWorldInfoNames() || [];} catch (e) { /* keep empty */}
 
@@ -3330,10 +3334,19 @@ book.entryUid = null;
 persistBook(context);
 }
 } else {
-// Create exactly once under a remembered/deterministic name so
-// delete/recreate cycles stay stable instead of accumulating copies.
+// No claimable book. Create only under a remembered name (user
+// deleted it; recreate same name) or this chat's deterministic
+// name. With no stable identity yet (new chat still loading:
+// integrity/chat id/first message not populated) defer instead of
+// minting the generic 记忆册 / 记忆册-2 fallback — the next sync,
+// once identity exists, would mint 记忆册-<integrity> as well and
+// one chat would own several books.
 const remembered = candidates[0] || '';
-lorebookName = remembered || (deterministic ? base : uniqueLorebookName(context, base));
+if (!remembered && !deterministic) {
+warn('sync deferred: chat identity not ready, no lorebook created.');
+return false;
+}
+lorebookName = remembered || base;
 await context.saveWorldInfo(lorebookName, { entries: {} }, true);
 try {
 if (typeof context.updateWorldInfoList === 'function') await context.updateWorldInfoList();
@@ -3386,18 +3399,16 @@ persistBook(context);
 return true;
 }
 
-// Serialize syncs per context: panel toggles, extraction and rollback can
-// fire sync concurrently, and interleaved load/save cycles are how
-// duplicate books/entries were born. Each call still runs with its own
-// book/settings; they simply never overlap.
-const syncQueues = new WeakMap();
+// Serialize ALL syncs on one module-level queue. Panel toggles,
+// extraction, rollback and CHAT_CHANGED can fire sync concurrently,
+// and interleaved load/save cycles are how duplicate books were
+// born. Keying the queue by context object did not serialize
+// anything in TT: getContext() mints a fresh wrapper per call, so
+// every sync got its own queue and raced the others.
+let syncQueue = Promise.resolve();
 function syncLorebookEntry(context, book, settings) {
-if (!context || (typeof context !== 'object' && typeof context !== 'function')) {
-return syncLorebookEntryNow(context, book, settings);
-}
-const previous = syncQueues.get(context) || Promise.resolve();
-const run = previous.catch(() => {}).then(() => syncLorebookEntryNow(context, book, settings));
-syncQueues.set(context, run);
+const run = syncQueue.catch(() => {}).then(() => syncLorebookEntryNow(context, book, settings));
+syncQueue = run;
 return run;
 }
 
