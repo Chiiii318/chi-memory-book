@@ -1051,6 +1051,7 @@ if (context && typeof context.saveSettingsDebounced === 'function') context.save
 function emptyBook() {
 return {
 version: 4,
+chatEnabled: true, // per-chat switch: false = this chat only, no book/inject/extract
 owner: '', // chatMetadata.integrity of the chat this book belongs to
 status: '', // current-status plain text (four lines + tombstones)
 items: {}, // id -> {id, mod, text, born, seen, lock?, hist?, awaySince?, where?, back?, trig?}
@@ -1540,6 +1541,7 @@ if (!book.replayCache || typeof book.replayCache!== 'object') book.replayCache =
 if (!book.replayCache.vectors || typeof book.replayCache.vectors!== 'object') book.replayCache.vectors = {};
 if (typeof book.status!== 'string') book.status = '';
 if (typeof book.owner!== 'string') book.owner = '';
+book.chatEnabled = book.chatEnabled !== false;
 book.cursor = clampInt(book.cursor, 0, Number.MAX_SAFE_INTEGER, 0);
 return book;
 }
@@ -1591,6 +1593,15 @@ return;
 }
 } catch (e) { warn('save metadata (immediate) failed:', e); }
 persistBook(context);
+}
+
+// Per-chat switch (0.5.0): stored on this chat's book in chat metadata,
+// so toggling one chat never touches another. Default on for old chats.
+function chatMemoryEnabled(book) {
+return !book || book.chatEnabled !== false;
+}
+function memoryActive(settings, book) {
+return Boolean(settings && settings.enabled) && chatMemoryEnabled(book);
 }
 
 function renderItemLine(item) {
@@ -2931,7 +2942,7 @@ if (el) el.setAttribute('is_system', String(hide));
 } catch (e) { /* DOM not ready; host re-renders from is_system */ }
 };
 const recordAt = (i) => records.findIndex((r) => r.idx === i);
-const active = Boolean(settings && settings.hideExtracted && settings.enabled !== false);
+const active = Boolean(settings && settings.hideExtracted && memoryActive(settings, book));
 if (active) {
 // Hide only floors both folded (before cursor) and outside the
 // keep-recent window; unhide ours that fall outside (rollback,
@@ -3333,11 +3344,6 @@ return { base: `记忆册-${label}-${startDate}-${suffix}`, deterministic: true,
 // world-info.js); creates and binds a book when the chat has none.
 // Layered books mirror the spine; the rest rides cm_live per generation.
 async function syncLorebookEntryNow(context, book, settings) {
-// Disabled means hands off entirely: no creating a lorebook, no binding
-// chatMetadata.world_info, no touching book.lorebookName. (Previously the
-// switch only disabled the entry, so a disabled plugin kept minting
-// 记忆册-<timestamp> books on every panel toggle / chat switch.)
-if (!settings || !settings.enabled) return false;
 if (!context || typeof context.loadWorldInfo!== 'function' || typeof context.saveWorldInfo!== 'function') {
 warn('World Info API unavailable; book kept in metadata only.');
 return false;
@@ -3360,20 +3366,72 @@ if (meta && meta[BOOK_META_KEY] && typeof meta[BOOK_META_KEY] === 'object'
 && meta[BOOK_META_KEY] !== book) {
 book = getBook(context);
 }
-let names = [];
-try { names = context.getWorldInfoNames() || [];} catch (e) { /* keep empty */}
+const active = memoryActive(settings, book);
+const readNames = () => {
+try {
+const list = typeof context.getWorldInfoNames === 'function' ? context.getWorldInfoNames() : [];
+return Array.isArray(list) ? list.filter((n) => typeof n === 'string') : [];
+} catch (e) { return []; }
+};
+let names = readNames();
+const recorded = isMemoryBookName(book.lorebookName) ? book.lorebookName : '';
+const bound = meta && isMemoryBookName(meta.world_info) ? meta.world_info : '';
+// Existence is decided by the world-book name list ONLY. TT's
+// loadWorldInfo returns {entries:{}} for a missing/deleted book, so a
+// loadable result used to fake-claim the deleted 记忆册-<uuid> forever
+// (panel kept showing it as the injection book, and the final save
+// quietly recreated it). If a recorded/bound name is missing from the
+// list, refresh the list once first — it can lag storage — then treat
+// still-missing as deleted by the user.
+if ((recorded && !names.includes(recorded)) || (bound && !names.includes(bound))) {
+try {
+if (typeof context.updateWorldInfoList === 'function') await context.updateWorldInfoList();
+} catch (e) { warn('updateWorldInfoList failed:', e); }
+names = readNames();
+}
+let bindingChanged = false;
+const clearStale = (name) => {
+if (!name || names.includes(name)) return;
+if (book.lorebookName === name) { book.lorebookName = ''; book.entryUid = null; bindingChanged = true; }
+if (meta && meta.world_info === name) { delete meta.world_info; bindingChanged = true; }
+};
+clearStale(recorded);
+clearStale(bound);
+
+if (!active) {
+// Global off or this chat switched off: never create, never inject.
+// If this chat already has a real book, disable its memory entry in
+// place (content kept for when it is switched back on); a deleted
+// book just had its stale record cleared above, nothing recreated.
+const existing = [book.lorebookName, meta && meta.world_info]
+.find((name) => isMemoryBookName(name) && names.includes(name)) || '';
+if (existing) {
+let data = null;
+try { data = await context.loadWorldInfo(existing); } catch (e) { data = null; }
+if (data && typeof data === 'object' && data.entries && typeof data.entries === 'object') {
+let touched = false;
+for (const entry of Object.values(data.entries)) {
+if (isMemoryEntry(entry) && !entry.disable) { entry.disable = true; touched = true; }
+}
+if (touched) await context.saveWorldInfo(existing, data, true);
+}
+}
+if (bindingChanged) await persistBookNow(context);
+refreshPanelStatusSafe();
+return false;
+}
 
 let lorebookName = '';
 let data = null;
 const { base, deterministic, suffix } = stableLorebookBase(context, book);
-// Claim order for one chat = one book: (1) the name recorded on this
-// chat's book, (2) a memory book already bound in the chat lore slot,
-// (3) an existing book carrying this chat's identity suffix (label or
-// date drifted, or metadata was lost — the suffix still identifies
-// this chat; the parent book after branch isolation is excluded),
-// (4) this chat's deterministic name. A non-memory book bound by the
-// user is never claimed or written into; it is left untouched and the
-// memory book takes the slot only when it is created/claimed below.
+// Claim order for one chat = one book, every candidate verified
+// against the name list: (1) the name recorded on this chat's book,
+// (2) a memory book already bound in the chat lore slot, (3) an
+// existing book carrying this chat's identity suffix (label or date
+// drifted, or metadata was lost — the suffix still identifies this
+// chat; the parent book after branch isolation is excluded),
+// (4) this chat's deterministic readable name. A non-memory book
+// bound by the user is never claimed or written into.
 const suffixMatches = suffix
 ? names.filter((name) => isMemoryBookName(name)
 && name.endsWith(`-${suffix}`) && name !== book.branchedFrom)
@@ -3390,14 +3448,7 @@ candidates.push(candidate);
 }
 for (const candidate of candidates) {
 if (names.includes(candidate)) { lorebookName = candidate; break; }
-// Name list can lag behind storage; a loadable book is claimable even
-// when getWorldInfoNames has not caught up. Never wipe it by creating
-// an empty book over the same name.
-try { data = await context.loadWorldInfo(candidate); } catch (e) { data = null; }
-if (data && typeof data === 'object') { lorebookName = candidate; break; }
-data = null;
 }
-let bindingChanged = false;
 if (lorebookName) {
 if (meta && meta.world_info !== lorebookName) {
 meta.world_info = lorebookName;
@@ -3409,19 +3460,18 @@ book.entryUid = null;
 bindingChanged = true;
 }
 } else {
-// No claimable book. Create only under a remembered name (user
-// deleted it; recreate same name) or this chat's deterministic
-// name. With no stable identity yet (new chat still loading:
-// integrity/chat id/first message not populated) defer instead of
-// minting the generic 记忆册 / 记忆册-2 fallback — the next sync,
-// once identity exists, would mint the readable dated name as well and
-// one chat would own several books.
-const remembered = candidates[0] || '';
-if (!remembered && !deterministic) {
+// No existing book: create under this chat's deterministic readable
+// name only. A deleted old-name book is NOT recreated under its old
+// (uuid) name — its record was cleared above. With no stable
+// identity yet (new chat still loading) defer instead of minting a
+// fallback name the next sync would duplicate.
+if (!deterministic) {
 warn('sync deferred: chat identity not ready, no lorebook created.');
+if (bindingChanged) await persistBookNow(context);
+refreshPanelStatusSafe();
 return false;
 }
-lorebookName = remembered || base;
+lorebookName = base;
 // Branch whose deterministic name collides with the parent book (same
 // chat id): never create over the parent; take a branch-suffixed name.
 if (lorebookName && lorebookName === book.branchedFrom) {
@@ -3446,7 +3496,7 @@ bindingChanged = true;
 }
 if (bindingChanged) await persistBookNow(context);
 
-if (!data) data = await context.loadWorldInfo(lorebookName);
+data = await context.loadWorldInfo(lorebookName);
 if (!data || typeof data!== 'object') {
 warn('loadWorldInfo returned nothing for', lorebookName);
 return false;
@@ -3479,13 +3529,23 @@ const body = isLayered(book, settings)
 ? assembleSpineText(book, settings)
 : assembleBookText(book, settings);
 const content = bookHasContent(book)? `${INJECT_PREAMBLE}\n\n${body}`: '';
-const enabled = settings.enabled && Boolean(content);
+const enabled = Boolean(content);
 data.entries[uid] = { uid,...fixedEntryFields(content, enabled)};
 book.lorebookName = lorebookName;
 book.entryUid = uid;
 await context.saveWorldInfo(lorebookName, data, true);
 persistBook(context);
+refreshPanelStatusSafe();
 return true;
+}
+
+// Panel refresh that is safe before the panel exists / outside the DOM
+// (tests cut the panel code; refreshPanelStatus is declared later and
+// hoisted in the full file, absent in the cut one).
+function refreshPanelStatusSafe() {
+try {
+if (typeof refreshPanelStatus === 'function') refreshPanelStatus();
+} catch (e) { /* panel not ready */ }
 }
 
 // Serialize ALL syncs on one module-level queue. Panel toggles,
@@ -3590,6 +3650,10 @@ if (generating &&!manual) return false;
 
 let book = getBook(context);
 if (!book) return false;
+if (!chatMemoryEnabled(book)) {
+if (manual) toast('info', '当前聊天已关闭记忆册，不提炼（面板里可单独打开）');
+return false;
+}
 checkHistory(context, book);
 book = getBook(context);
 
@@ -3610,7 +3674,7 @@ const identityAtStart = chatIdentityOf(context);
 const bookRefAtStart = book;
 const cursorAtStart = book.cursor;
 extracting = true;
-refreshPanelStatus();
+refreshPanelStatusSafe();
 try {
 const currentTurn = Math.floor(chat.length / 2);
 const promptText = buildPrompt(settings, book, transcript, mode, book.pendingVerify, currentTurn);
@@ -3627,6 +3691,10 @@ return false;
 // Re-read the current book so hand edits made during generation (now
 // hand-locked) are merged against, not overwritten.
 book = getBook(contextNow);
+if (!chatMemoryEnabled(book)) {
+toast('warning', '提炼期间当前聊天已关闭记忆册，本次结果未应用，游标未动。');
+return false;
+}
 const chatNow = getChat(contextNow);
 let changes;
 let conflicts = [];
@@ -3669,7 +3737,7 @@ toast('error', `提炼失败，下次自动重试：${e && e.message? e.message:
 return false;
 } finally {
 extracting = false;
-refreshPanelStatus();
+refreshPanelStatusSafe();
 refreshBookEditor();
 refreshDiff();
 }
@@ -3684,6 +3752,7 @@ const chat = getChat(context);
 if (!chat.length) return;
 const book = getBook(context);
 if (!book) return;
+if (!chatMemoryEnabled(book)) { refreshPanelStatusSafe(); return; }
 await syncHiddenFloors(context, book, settings);
 if (historyDirty(context, book) &&!book.pendingVerify) {
 book.pendingVerify = true;
@@ -3694,7 +3763,7 @@ const pendingRounds = Math.floor((eligible - book.cursor) / 2);
 // Keep the panel count live even when nothing is due for extraction yet;
 // without this it stays frozen at whatever it showed when first opened
 // (e.g. "聊天共 2 条" while the chat has already grown past that).
-refreshPanelStatus();
+refreshPanelStatusSafe();
 if (pendingRounds <= 0) return;
 if (pendingRounds >= settings.smallEveryRounds) {
 // Aligned counting: the Nth extraction is a big summary instead of
@@ -3727,7 +3796,7 @@ if (type === 'quiet') return;
 const settings = getSettings();
 if (!settings.enabled) return;
 const book = getBook(context);
-if (!book) return;
+if (!book || !chatMemoryEnabled(book)) return;
 const firstIntercept = !interceptorSeen;
 interceptorSeen = true;
 const chat = getChat(context);
@@ -3793,6 +3862,10 @@ return `
 <label class="checkbox_label" for="cm_enabled">
 <input id="cm_enabled" type="checkbox" />
 <span>启用记忆册（关闭后停止提炼，注入条目停用）</span>
+</label>
+<label class="checkbox_label" for="cm_chat_enabled">
+<input id="cm_chat_enabled" type="checkbox" />
+<span>当前聊天使用记忆册（只管这个聊天；关掉不建书、不注入、不提炼，其他聊天不受影响）</span>
 </label>
 <label class="checkbox_label" for="cm_hide_extracted">
 <input id="cm_hide_extracted" type="checkbox" />
@@ -3901,6 +3974,13 @@ if (!panel) return;
 const settings = getSettings();
 const set = (id, prop, value) => { const el = panelEl(id); if (el) el[prop] = value;};
 set('cm_enabled', 'checked', settings.enabled);
+{
+const ctx = getContextSafe();
+const hasChat = Boolean(ctx && getChat(ctx).length);
+const chatBook = hasChat ? getBook(ctx) : null;
+set('cm_chat_enabled', 'checked', chatBook ? chatMemoryEnabled(chatBook) : true);
+set('cm_chat_enabled', 'disabled', !hasChat);
+}
 set('cm_hide_extracted', 'checked', settings.hideExtracted);
 set('cm_small_every', 'value', settings.smallEveryRounds);
 set('cm_big_every', 'value', settings.bigEverySmalls);
@@ -3939,10 +4019,12 @@ const chat = getChat(context);
 const eligible = eligibleCount(context, settings);
 const pendingRounds = Math.max(0, Math.floor((eligible - book.cursor) / 2));
 const lockCount = lockedItems(book).length;
+const chatOn = chatMemoryEnabled(book);
 const lines = [
+`当前聊天记忆册：${chatOn ? '开' : '关（本聊天不建书、不注入、不提炼，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
 `聊天共 ${chat.length} 条消息（约 ${Math.floor(chat.length / 2)} 轮），已提炼到第 ${book.cursor} 条，保留最近 ${settings.keepRecentRounds} 轮原文，待提炼约 ${pendingRounds} 轮（满 ${settings.smallEveryRounds} 轮自动提炼）。`,
 `已完成 ${book.smallsSinceBig || 0}/${settings.bigEverySmalls} 次小提炼，下一次${(book.smallsSinceBig || 0) >= settings.bigEverySmalls - 1 ? '是大总结' : '是小提炼'}。`,
-book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
+!chatOn ? '注入世界书：无（当前聊天已关闭）' : book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
 `已隐藏楼层 ${hiddenFloorCount(book, chat)} 楼${settings.hideExtracted ? '' : '（隐藏开关关）'}。`,
 `锁定条目 ${lockCount} 条${lockCount > 15? '，偏多，册子可能变僵，建议清理一些📌': ''}。`,
 ];
@@ -4129,6 +4211,18 @@ try { await syncLorebookEntry(context, getBook(context), getSettings());} catch 
 refreshPanelStatus();
 }
 });
+on('cm_chat_enabled', 'change', async (e) => {
+const context = getContextSafe();
+if (!context || !getChat(context).length) { syncPanelFromSettings(); return; }
+const book = getBook(context);
+book.chatEnabled = Boolean(e.target.checked);
+await persistBookNow(context);
+await syncHiddenFloors(context, book, getSettings());
+try { await syncLorebookEntry(context, book, getSettings()); } catch (err) { warn('chat toggle sync failed:', err); }
+toast('info', book.chatEnabled ? '当前聊天记忆册已打开' : '当前聊天记忆册已关闭，其他聊天不受影响');
+refreshPanelStatus();
+refreshBookEditor();
+});
 on('cm_hide_extracted', 'change', async (e) => {
 updateSetting('hideExtracted', e.target.checked);
 const context = getContextSafe();
@@ -4227,6 +4321,7 @@ try {
 const context = getContextSafe();
 if (!context) return;
 const book = getBook(context);
+if (!chatMemoryEnabled(book)) return;
 // Only edits inside the folded region flag verification; swiping or
 // editing the newest unextracted floor is normal play, not damage.
 if (book && historyDirty(context, book)) {
@@ -4242,8 +4337,9 @@ try {
 const context = getContextSafe();
 if (!context) return;
 const result = handleBranchIsolation(context);
+syncPanelFromSettings();
 if (result && result.book) {
-checkHistory(context, result.book);
+if (chatMemoryEnabled(result.book)) checkHistory(context, result.book);
 await syncHiddenFloors(context, result.book, getSettings());
 }
 refreshPanelStatus();
