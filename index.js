@@ -1341,7 +1341,15 @@ if (settings && settings.calendarLinkEnabled === false) {
 return { iso: null, source: '', reason: '联动已关' };
 }
 const cal = calendarRecordUsable(context, now);
-if (cal.iso) return { iso: cal.iso, source: '剧情日历', record: cal.rec };
+if (cal.iso) {
+// Calendar startDate = story opening day; period anchors initialise
+// from it (0.6.2) so a Jan1 opening summarises Jan1-2 on Jan3, not
+// from whenever the plugin first saw the date. Invalid/future
+// startDate is ignored, never trusted over currentDate.
+const startParsed = parseISODate(cal.rec.startDate);
+const startDate = startParsed && startParsed.iso <= cal.iso ? startParsed.iso : null;
+return { iso: cal.iso, source: '剧情日历', record: cal.rec, startDate };
+}
 const gouhua = storyDateFromGouhua(context, book);
 if (gouhua) {
 return { ...gouhua, degraded: cal.reason && cal.reason !== 'none' ? cal.reason : '' };
@@ -1363,7 +1371,7 @@ return { iso: null, source: '', reason: reasons[cal.reason] || '无可靠故事�
 // Late first observation (old game / calendar installed mid-way) has
 // no previous floor: boundary = current length, marked approximate
 // by callers falling back to the cursor.
-function observeStoryDate(context, book, dateInfo) {
+function observeStoryDate(context, book, dateInfo, settings = null) {
 if (!book || !dateInfo || !dateInfo.iso) return false;
 const chatLength = getChat(context).length;
 if (!book.dateBoundaries || typeof book.dateBoundaries !== 'object') book.dateBoundaries = {};
@@ -1386,10 +1394,41 @@ book.dateBoundaries[dateInfo.iso] = boundary;
 changed = true;
 }
 }
-// First sight sets period anchors to today: completed days before the
-// calendar existed are not counted, nothing fires immediately.
-if (!parseISODate(book.lastSmallStoryDate)) { book.lastSmallStoryDate = dateInfo.iso; changed = true; }
-if (!parseISODate(book.lastBigStoryDate)) { book.lastBigStoryDate = dateInfo.iso; changed = true; }
+// Period anchors initialise from the calendar startDate (story
+// opening day) when available, else today (gouhua fallback has no
+// startDate: original first-sight behaviour). Jan1 opening + 2-day
+// cadence -> Jan3 summarises Jan1-2 complete days.
+const startParsed = parseISODate(dateInfo.startDate);
+const startDate = startParsed && startParsed.iso <= dateInfo.iso ? startParsed.iso : null;
+const anchorInit = startDate || dateInfo.iso;
+const freshAnchors = !parseISODate(book.lastSmallStoryDate) && !parseISODate(book.lastBigStoryDate);
+if (!parseISODate(book.lastSmallStoryDate)) { book.lastSmallStoryDate = anchorInit; changed = true; }
+if (!parseISODate(book.lastBigStoryDate)) { book.lastBigStoryDate = anchorInit; changed = true; }
+if (freshAnchors && book.dateModeSmallDone == null) book.dateModeSmallDone = false;
+// 0.6.2 migration: a book whose anchors were first-sight-set to a
+// later day (e.g. opened Jan1, plugin first saw Jan2, anchor Jan2)
+// rolls back to startDate, but only when no date-mode small summary
+// has landed yet — otherwise completed days would be re-summarised.
+// Cursor is untouched: already-extracted floors are not re-extracted,
+// the next batch's periodRange simply covers from the opening day.
+// Legacy books (marker null, pre-0.6.2) use conservative inference:
+// anchor within one small cycle of startDate AND last extraction
+// before the first-sight anchor logic shipped (0.6.0, 2026-12-26
+// 16:59 CST) — Chi's book last extracted 16:15 that day by rounds.
+if (startDate && book.dateModeSmallDone !== true
+&& (book.lastSmallStoryDate > startDate || book.lastBigStoryDate > startDate)) {
+const smallEveryDays = clampInt(settings && settings.smallEveryDays, 1, 14, 2);
+const legacy = book.dateModeSmallDone == null;
+const withinCycle = diffDaysISO(book.lastSmallStoryDate, startDate) <= smallEveryDays;
+const beforeAnchorLogic = !book.lastExtractAt
+|| book.lastExtractAt < Date.parse('2026-12-26T16:59:00+08:00');
+if (!legacy || (withinCycle && beforeAnchorLogic)) {
+if (book.lastSmallStoryDate > startDate) book.lastSmallStoryDate = startDate;
+if (book.lastBigStoryDate > startDate) book.lastBigStoryDate = startDate;
+book.dateModeSmallDone = false;
+changed = true;
+}
+}
 if (book.lastSeenStoryDate !== dateInfo.iso || book.lastSeenStoryFloor !== chatLength) {
 book.lastSeenStoryDate = dateInfo.iso;
 book.lastSeenStoryFloor = chatLength;
@@ -1616,6 +1655,7 @@ lastBigStoryDate: null, // story-date period start for big audits
 lastSeenStoryDate: null, // last observed currentDate (boundary tracking)
 lastSeenStoryFloor: null, // chat length at last date observation
 dateBoundaries: {}, // ISO date -> first floor index of that story day (approx if observed late)
+dateModeSmallDone: null, // true once a date-mode small/big summary lands; false = known not yet; null = legacy book, unknown (0.6.2 anchor migration)
 pendingVerify: false, // folded history changed beyond rollback reach
 lorebookName: '',
 branchedFrom: '', // parent chat's lorebook after branch isolation; never re-claim it
@@ -2148,6 +2188,8 @@ for (const key of ['lastSmallStoryDate', 'lastBigStoryDate', 'lastSeenStoryDate'
 const parsed = parseISODate(book[key]);
 book[key] = parsed ? parsed.iso : null;
 }
+book.dateModeSmallDone = book.dateModeSmallDone === true ? true
+: book.dateModeSmallDone === false ? false : null;
 book.lastSeenStoryFloor = (typeof book.lastSeenStoryFloor === 'number'
 && Number.isFinite(book.lastSeenStoryFloor) && book.lastSeenStoryFloor >= 0)
 ? Math.floor(book.lastSeenStoryFloor) : null;
@@ -3810,8 +3852,10 @@ const today = resolvedDate.iso;
 const smallEveryDays = clampInt(settings && settings.smallEveryDays, 1, 14, 2);
 const bigEveryDays = clampInt(settings && settings.bigEveryDays, 7, 90, 30);
 const bigRoundFallback = clampInt(settings && settings.bigRoundFallback, 24, 200, 60);
-const smallAnchor = parseISODate(book.lastSmallStoryDate) ? book.lastSmallStoryDate : today;
-const bigAnchor = parseISODate(book.lastBigStoryDate) ? book.lastBigStoryDate : today;
+const startParsed = parseISODate(resolvedDate.startDate);
+const anchorFallback = startParsed && startParsed.iso <= today ? startParsed.iso : today;
+const smallAnchor = parseISODate(book.lastSmallStoryDate) ? book.lastSmallStoryDate : anchorFallback;
+const bigAnchor = parseISODate(book.lastBigStoryDate) ? book.lastBigStoryDate : anchorFallback;
 const daysSinceSmall = diffDaysISO(today, smallAnchor);
 const daysSinceBig = diffDaysISO(today, bigAnchor);
 const completeRounds = Math.floor(completeCount / 2);
@@ -4257,6 +4301,9 @@ book.cursor = patch.from;
 if (patch.dateAnchorsBefore) {
 book.lastSmallStoryDate = patch.dateAnchorsBefore.small ?? null;
 book.lastBigStoryDate = patch.dateAnchorsBefore.big ?? null;
+if ('dateModeSmallDone' in patch.dateAnchorsBefore) {
+book.dateModeSmallDone = patch.dateAnchorsBefore.dateModeSmallDone ?? null;
+}
 }
 }
 if (book.cursor > floor &&!book.log.length) {
@@ -5135,7 +5182,7 @@ data.entries[copyUid] = { ...cloneData(entry), uid: copyUid };
 // book twice yields the same entry set.
 const dateInfo = resolveStoryDate(context, settings, book);
 if (dateInfo.iso) {
-observeStoryDate(context, book, dateInfo);
+observeStoryDate(context, book, dateInfo, settings);
 sealTimelineSegments(book, dateInfo.iso);
 }
 const desired = buildMemoryEntries(book, settings, dateInfo,
@@ -5348,7 +5395,7 @@ book = getBook(context);
 // Observe the story date inside the extraction critical section so
 // day boundaries/anchors and the book snapshot stay consistent.
 const dateInfo = resolveStoryDate(context, settings, book);
-if (dateInfo.iso && observeStoryDate(context, book, dateInfo)) persistBook(context);
+if (dateInfo.iso && observeStoryDate(context, book, dateInfo, settings)) persistBook(context);
 const dateContext = storyDateContextText(dateInfo,
 dateInfo.iso ? upcomingEvents(context, settings, dateInfo) : []);
 const plan = extractionPlan(context, book, settings, { manual, mode, dateInfo });
@@ -5397,6 +5444,7 @@ const lastBigCursorBefore = book.lastBigCursor ?? null;
 const dateAnchorsBefore = {
 small: book.lastSmallStoryDate ?? null,
 big: book.lastBigStoryDate ?? null,
+dateModeSmallDone: book.dateModeSmallDone ?? null,
 };
 extracting = true;
 refreshPanelStatusSafe();
@@ -5578,6 +5626,7 @@ book.pendingVerify = false;
 book.smallsSinceBig = mode === 'big' ? 0 : Math.min(settings.bigEverySmalls, (book.smallsSinceBig || 0) + 1);
 if (mode === 'big') book.lastBigCursor = target;
 if (dateInfo.iso) {
+book.dateModeSmallDone = true; // date-mode summary landed: anchors no longer roll back to startDate
 // Anchor realignment: only a completed-days batch (target reached
 // today's first floor) advances the period anchor to today, so the
 // next period starts clean. Partial manual batches (today only, no
@@ -5678,6 +5727,9 @@ book.smallsSinceBig = Math.max(0, (book.smallsSinceBig || 0) - 1);
 if (last.dateAnchorsBefore) {
 book.lastSmallStoryDate = last.dateAnchorsBefore.small ?? null;
 book.lastBigStoryDate = last.dateAnchorsBefore.big ?? null;
+if ('dateModeSmallDone' in last.dateAnchorsBefore) {
+book.dateModeSmallDone = last.dateAnchorsBefore.dateModeSmallDone ?? null;
+}
 }
 if ('lastBigCursorBefore' in last) {
 book.lastBigCursor = last.lastBigCursorBefore ?? null;
@@ -5733,7 +5785,7 @@ book.pendingVerify = true;
 persistBook(context);
 }
 const dateInfo = resolveStoryDate(context, settings, book);
-if (dateInfo.iso && observeStoryDate(context, book, dateInfo)) persistBook(context);
+if (dateInfo.iso && observeStoryDate(context, book, dateInfo, settings)) persistBook(context);
 const plan = extractionPlan(context, book, settings, { dateInfo });
 const pendingRounds = plan.pendingRounds;
 // Keep the panel count live even when nothing is due for extraction yet;
@@ -5772,7 +5824,7 @@ const floor = chat.length || (coreChat || []).length;
 const historyResult = checkHistory(context, book);
 try {
 const dateInfo = resolveStoryDate(context, settings, book);
-if (dateInfo.iso && observeStoryDate(context, book, dateInfo)) persistBook(context);
+if (dateInfo.iso && observeStoryDate(context, book, dateInfo, settings)) persistBook(context);
 } catch (e) { warn('story date observe failed:', e); }
 const layered = false; // 0.6.0 split entries: green triggers carry detail, cm_live only away diffs
 if (historyResult === 'rolled') {
@@ -6476,7 +6528,7 @@ if (chatMemoryEnabled(result.book)) {
 checkHistory(context, result.book);
 const dateInfo = resolveStoryDate(context, getSettings(), result.book);
 if (dateInfo.iso) {
-observeStoryDate(context, result.book, dateInfo);
+observeStoryDate(context, result.book, dateInfo, getSettings());
 sealTimelineSegments(result.book, dateInfo.iso);
 persistBook(context);
 }
