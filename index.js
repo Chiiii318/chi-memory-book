@@ -3787,7 +3787,9 @@ if (!resolvedDate || !resolvedDate.iso) {
 const due = pendingRounds >= interval;
 let target = cursor;
 if (manual && pendingRounds > 0) {
-  target = cursor + Math.min(pendingRounds, interval) * 2;
+  // Manual small has NO round cap (Chi 2026-12-26): one click eats
+  // every pending round. Only the automatic cadence stays intervaled.
+  target = completeCount;
 } else if (due) {
   target = cursor + Math.floor(pendingRounds / interval) * interval * 2;
 }
@@ -3844,19 +3846,17 @@ nextMode = mode === 'big' ? 'big' : 'small';
 // Manual small: completed days first; if none are pending, take the
 // current partial batch now (user asked). Manual big: completed
 // days when available, else everything complete.
+// No round cap (Chi 2026-12-26): a manual small batch is every
+// completed story day pending, however many rounds that is, in one
+// call. Backlog catch-up likewise eats all completed days at once.
 target = boundary > cursor ? boundary : completeCount;
-if (nextMode === 'small') {
-// Manual batch size cap only (same 24 rounds as the days batch);
-// it never makes an automatic summary fire early.
-target = Math.min(target, cursor + 24 * 2, completeCount);
-}
 } else if (bigDueByDays) {
 reason = 'big-days'; nextMode = 'big'; target = boundary;
 } else if (smallDueByDays) {
 reason = 'days'; nextMode = 'small';
-// Dense days: cap one batch at 24 rounds; the remainder stays due
-// and the next generation continues it before the anchor advances.
-target = Math.min(boundary, cursor + 24 * 2);
+// No round cap (Chi 2026-12-26): the batch is the period's completed
+// story days whole, however dense, summarised in one call.
+target = boundary;
 } else if (bigDueByRounds) {
 // Story date stalled (one very long day): audit anyway so memory
 // does not rot, but keep the monthly anchor for realignment.
@@ -5277,7 +5277,24 @@ throw new Error('没有可用的生成接口：请配置副 API，或确认主 A
 
 // ---------- extraction ----------
 
-function buildPrompt(settings, book, transcript, mode, pendingVerify, currentTurn, dateContext = '', periodRange = '') {
+// Word budget is quoted per two story days (记厚档 1600–2200). A
+// backlog batch covering more completed days scales the target up
+// proportionally so a whole multi-day batch is not squeezed into a
+// two-day budget; two days (or fewer / unknown) stays unchanged.
+function scaledWordBudget(settings, batchDays) {
+const base = String((settings && settings.wordBudget) || defaultSettings.wordBudget);
+const days = Math.floor(Number(batchDays) || 0);
+if (days <= 2) return base;
+const nums = base.match(/\d+/g);
+if (!nums || !nums.length) return `${base}（本批共 ${days} 个故事日，字数目标按每两个故事日的档位相应放大）`;
+const scale = (n) => Math.max(100, Math.round((Number(n) * days / 2) / 100) * 100);
+const lo = scale(nums[0]);
+const hi = nums.length > 1 ? scale(nums[1]) : null;
+const range = hi && hi !== lo ? `${lo}–${hi}字` : `约${lo}字`;
+return `${range}（本批共 ${days} 个故事日，按每两个故事日 ${base} 的档位放大）`;
+}
+
+function buildPrompt(settings, book, transcript, mode, pendingVerify, currentTurn, dateContext = '', periodRange = '', batchDays = 0) {
 const template = mode === 'big'
 ? (settings.promptBig.trim()? settings.promptBig: DEFAULT_BIG_PROMPT)
 : mode === 'cognition'
@@ -5293,7 +5310,7 @@ modeNote += '；注意：部分历史改过。只修改新剧情明确推翻的�
 }
 const filled = template
 .replaceAll('{{currentTurn}}', String(currentTurn))
-.replaceAll('{{wordBudget}}', settings.wordBudget)
+.replaceAll('{{wordBudget}}', mode === 'small' ? scaledWordBudget(settings, batchDays) : settings.wordBudget)
 .replaceAll('{{modeNote}}', modeNote)
 .replaceAll('{{book}}', assembleBookText(book, settings))
 .replaceAll('{{relationsContext}}', assembleBookText(book, settings))
@@ -5385,10 +5402,12 @@ extracting = true;
 refreshPanelStatusSafe();
 try {
 const currentTurn = Math.floor(chat.length / 2);
+const batchDays = dateInfo.iso && mode === 'small' && plan.smallAnchor
+? Math.max(0, diffDaysISO(dateInfo.iso, plan.smallAnchor)) : 0;
 const periodRange = dateInfo.iso && plan.smallAnchor
-? `${mode === 'big' ? plan.bigAnchor : plan.smallAnchor} 至 ${addDaysISO(dateInfo.iso, -1)}（已过完的故事日；${dateInfo.iso} 当天剧情只更新当前状态、不写流水）`
+? `${mode === 'big' ? plan.bigAnchor : plan.smallAnchor} 至 ${addDaysISO(dateInfo.iso, -1)}（已过完的故事日${mode === 'small' && batchDays > 0 ? `，共 ${batchDays} 个故事日` : ''}；${dateInfo.iso} 当天剧情只更新当前状态、不写流水）`
 : '';
-const promptText = buildPrompt(settings, book, transcript, mode, book.pendingVerify, currentTurn, dateContext, periodRange);
+const promptText = buildPrompt(settings, book, transcript, mode, book.pendingVerify, currentTurn, dateContext, periodRange, batchDays);
 const result = await generateSummaryText(context, settings, promptText);
 
 // Async guard: if the chat changed under us, drop the result whole —
@@ -5561,9 +5580,8 @@ if (mode === 'big') book.lastBigCursor = target;
 if (dateInfo.iso) {
 // Anchor realignment: only a completed-days batch (target reached
 // today's first floor) advances the period anchor to today, so the
-// next period starts clean. Round-cap / partial manual batches
-// keep the anchor; the completed-days batch still lands on the
-// boundary afterwards instead of drifting.
+// next period starts clean. Partial manual batches (today only, no
+// completed days pending) keep the anchor instead of drifting.
 const reachedBoundary = plan.boundaryFloor !== null
 && plan.boundaryFloor !== undefined && target >= plan.boundaryFloor;
 if (mode === 'big') {
@@ -5862,7 +5880,7 @@ return `
 <label for="cm_big_every">无日历时大总结：每 N 次小提炼</label>
 <input id="cm_big_every" type="number" min="2" max="20" step="1" class="text_pole" />
 </div>
-<div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div>
+<div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div>
 <div class="cm-row">
 <label for="cm_keep_recent">保留最近原文（轮，提炼后仍保留）</label>
 <input id="cm_keep_recent" type="number" min="0" max="100" step="1" class="text_pole" />
