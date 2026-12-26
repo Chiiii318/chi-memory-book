@@ -916,7 +916,7 @@ settingsVersion: 4,
 enabled: true,
 smallEveryRounds: 6, // 3-30
 bigEverySmalls: 4, // big summary replaces every Nth small extraction
-keepRecentRounds: 12,
+keepRecentRounds: 12, // retention/hiding window only; extraction overlaps it
 hideExtracted: false, // hide folded floors from generation (is_system)
 wordBudget: '600–900字',
 cognitionCapacity: 10,
@@ -1350,7 +1350,8 @@ return changes;
 // embedding cosine. No key / fetch failure -> keyword only.
 function replayCandidates(book, chat, settings) {
 const ownHidden = new Set((book.hiddenByUs || []).map((r) => r.fp));
-const end = Math.min(book.cursor || 0, Math.max(0, chat.length - (settings.keepRecentRounds || 12) * 2));
+const keep = clampInt(settings && settings.keepRecentRounds, 0, 100, 12);
+const end = Math.min(book.cursor || 0, Math.max(0, chat.length - keep * 2));
 const out = [];
 for (let i = 0; i < end; i++) {
 const m = chat[i]; if (!m) continue;
@@ -3104,9 +3105,49 @@ h2 = ((h2 * 33) ^ c) | 0;
 return `${h1}.${h2}`;
 }
 
-function eligibleCount(context, settings) {
+// Retention is NOT an extraction delay. keepRecentRounds only says
+// how much recent原文 stays visible/sent (and therefore unhidden);
+// extraction runs on its own smallEveryRounds cadence inside that
+// window, so the book and the retained原文 overlap. With the defaults
+// (small every 6, keep 12): round 6 extracts rounds 1-6, round 12
+// extracts 7-12, round 18 extracts 13-18, while the latest 12 rounds
+// of原文 remain retained throughout.
+function retentionBoundary(context, settings) {
 const chat = getChat(context);
-return Math.max(0, chat.length - settings.keepRecentRounds * 2);
+const keep = clampInt(settings && settings.keepRecentRounds, 0, 100, 12);
+return Math.max(0, chat.length - keep * 2);
+}
+
+function extractionPlan(context, book, settings, { manual = false } = {}) {
+const chat = getChat(context);
+const interval = clampInt(settings && settings.smallEveryRounds, 3, 30, 6);
+const cursor = Math.max(0, Math.floor(Number(book && book.cursor) || 0));
+// Only complete user/assistant rounds are extracted; a trailing
+// unanswered message waits for its reply instead of being folded alone.
+const completeCount = Math.floor(chat.length / 2) * 2;
+const pendingRounds = Math.max(0, Math.floor((completeCount - cursor) / 2));
+const due = pendingRounds >= interval;
+let target = cursor;
+if (manual && pendingRounds > 0) {
+  // Manual extraction takes the next batch now (a partial batch if
+  // fewer than one interval is pending), without waiting for the
+  // retained原文 to age out.
+  target = cursor + Math.min(pendingRounds, interval) * 2;
+} else if (due) {
+  // Catch up whole intervals only, leaving any remainder pending so
+  // batches stay aligned to the cadence (6/12/18... by default).
+  target = cursor + Math.floor(pendingRounds / interval) * interval * 2;
+}
+return {
+  cursor,
+  completeCount,
+  pendingRounds,
+  interval,
+  due,
+  target: Math.min(target, completeCount),
+  roundsUntilDue: due ? 0 : interval - pendingRounds,
+  retentionBoundary: retentionBoundary(context, settings),
+};
 }
 
 function buildTranscript(context, fromIndex, toIndex, book = null) {
@@ -3160,7 +3201,7 @@ if (active) {
 // Hide only floors both folded (before cursor) and outside the
 // keep-recent window; unhide ours that fall outside (rollback,
 // keep-recent grew, chat shrank).
-const end = Math.max(0, Math.min(book.cursor || 0, eligibleCount(context, settings), chat.length));
+const end = Math.max(0, Math.min(book.cursor || 0, retentionBoundary(context, settings), chat.length));
 for (let i = 0; i < chat.length; i++) {
 if (!chat[i]) continue;
 const fp = messageFingerprint(chat[i]);
@@ -3475,6 +3516,16 @@ function isMemoryBookName(name) {
 return typeof name === 'string' && name.startsWith('记忆册');
 }
 
+// Pre-0.4.8 books were named 记忆册-<full integrity uuid>. They are
+// unreadable in the book list and Chi kept seeing one as the injection
+// book (2026-12-26 screenshot), so an enabled chat migrates off them
+// (see sync) instead of claiming them forever. Strict uuid shape only:
+// readable names and other 记忆册-* books are never touched.
+function isLegacyUuidBookName(name) {
+return typeof name === 'string'
+&& /^记忆册-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(name);
+}
+
 // Stable per-chat lorebook base name, readable in the world-book list:
 // 记忆册-<角色名>-<开局日期>-<短后缀>, e.g. 记忆册-朱志鑫-2026-12-26-a3f9c2.
 // The short suffix is a hash of the chat identity (chat id first, then
@@ -3494,9 +3545,9 @@ return typeof name === 'string' && name.startsWith('记忆册');
 // identifies this chat, so an existing book with that exact name can be
 // safely re-bound; without a stable identity AND a start date, creation
 // is deferred (see sync) rather than minting a fallback name the next
-// sync would duplicate. Books created under older names (记忆册-<uuid>
-// etc.) are unaffected: sync claims the recorded/bound name before ever
-// consulting this base.
+// sync would duplicate. Books created under the old 记忆册-<uuid>
+// name are migrated onto this readable base by sync (0.5.3); other
+// older recorded/bound names are still claimed before this base.
 function stableLorebookBase(context, book) {
 const meta = (context && context.chatMetadata) || {};
 const clean = (value) => String(value || '')
@@ -3650,12 +3701,61 @@ const suffixMatches = suffix
 ? names.filter((name) => isMemoryBookName(name)
 && name.endsWith(`-${suffix}`) && name !== book.branchedFrom)
 : [];
+// Legacy uuid-name migration (0.5.3): an enabled chat whose recorded
+// or bound book is still 记忆册-<uuid> moves to this chat's readable
+// name instead of claiming the uuid book forever. The old book is
+// never deleted (user data): its memory entry is disabled after the
+// target save lands and its content stays in place, so Chi can delete
+// it by hand. Migration needs the deterministic readable name; until
+// identity/date are ready the legacy book is claimed as-is (entry
+// still enabled below), and the next ready sync migrates. The branch
+// parent book is excluded — it belongs to the parent chat.
+const legacyNames = deterministic
+? [...new Set([book.lorebookName, meta && meta.world_info]
+.filter((name) => isLegacyUuidBookName(name) && name !== book.branchedFrom
+&& names.includes(name)))]
+: [];
+const legacyBooks = [];
+for (const legacyName of legacyNames) {
+let legacyData = null;
+try { legacyData = await context.loadWorldInfo(legacyName); } catch (e) { legacyData = null; }
+const legacyEntries = legacyData && typeof legacyData === 'object'
+&& legacyData.entries && typeof legacyData.entries === 'object'
+? Object.values(legacyData.entries).filter((entry) => entry && typeof entry === 'object')
+: [];
+legacyBooks.push({ name: legacyName, data: legacyData, entries: legacyEntries });
+}
+// Content safety: the book in chat metadata is the source of truth,
+// but if it is empty while the legacy entry still holds the only copy
+// (metadata lost / never extracted into this book), recover that text
+// into the book before migrating, or the first target sync would
+// overwrite it with an empty entry.
+if (legacyBooks.length && !bookHasContent(book)) {
+const legacyText = legacyBooks
+.flatMap((legacy) => legacy.entries)
+.filter((entry) => isMemoryEntry(entry) && typeof entry.content === 'string')
+.map((entry) => entry.content.replace(INJECT_PREAMBLE, '').trim())
+.filter(Boolean)
+.sort((a, b) => b.length - a.length)[0] || '';
+if (legacyText) {
+const parsed = parseBookText(legacyText, book, { settings });
+if (parsed && bookHasContent(parsed)) {
+book.status = parsed.status;
+book.items = parsed.items;
+book.seq = parsed.seq;
+} else {
+book.status = legacyText;
+}
+bindingChanged = true;
+}
+}
 const candidates = [];
 for (const candidate of [book.lorebookName, meta && meta.world_info,
 ...(suffixMatches.length ? [suffixMatches.slice().sort()[0]] : []),
 book.branchedFrom ? `${book.branchedFrom}-分支` : '',
 deterministic ? base : '']) {
 if (isMemoryBookName(candidate) && candidate !== book.branchedFrom
+&& !legacyNames.includes(candidate)
 && !candidates.includes(candidate)) {
 candidates.push(candidate);
 }
@@ -3717,6 +3817,24 @@ return false;
 }
 if (!data.entries || typeof data.entries!== 'object') data.entries = {};
 
+// Migration carry-over: non-memory entries Chi kept in the legacy
+// book move to the target (deduped by comment+content, free uid);
+// the memory entry itself is rewritten from the book below.
+for (const legacy of legacyBooks) {
+for (const entry of legacy.entries) {
+if (isMemoryEntry(entry)) continue;
+const duplicate = Object.values(data.entries).some((existing) => existing
+&& existing.comment === entry.comment && existing.content === entry.content);
+if (duplicate) continue;
+let copyUid = Number(entry.uid);
+if (!Number.isInteger(copyUid) || copyUid < 0 || copyUid in data.entries) {
+copyUid = 0;
+while (copyUid in data.entries) copyUid += 1;
+}
+data.entries[copyUid] = { ...cloneData(entry), uid: copyUid };
+}
+}
+
 // One book, one entry: keep the recorded uid when it is still a memory
 // entry (else the lowest memory uid), delete every other memory entry
 // left by older versions/races, and leave non-memory entries untouched.
@@ -3743,11 +3861,34 @@ const body = isLayered(book, settings)
 ? assembleSpineText(book, settings)
 : assembleBookText(book, settings);
 const content = bookHasContent(book)? `${INJECT_PREAMBLE}\n\n${body}`: '';
-const enabled = Boolean(content);
-data.entries[uid] = { uid,...fixedEntryFields(content, enabled)};
+// Active chat (global + per-chat on) always writes an ENABLED entry,
+// even before the first extraction leaves the book empty. The old
+// enabled=Boolean(content) wrote disable:true for an empty book, so
+// Chi's screenshot showed 记忆册开着、条目已停用(1) and no injection
+// book she could trust. An enabled empty constant injects nothing;
+// the off paths above are the only ones that disable the entry.
+data.entries[uid] = { uid,...fixedEntryFields(content, true)};
 book.lorebookName = lorebookName;
 book.entryUid = uid;
 await context.saveWorldInfo(lorebookName, data, true);
+// Migration landed: disable the legacy book's memory entry in place
+// (content kept, book not deleted — Chi removes it by hand if she
+// wants) so two books never inject the same memory.
+for (const legacy of legacyBooks) {
+if (!legacy.data || typeof legacy.data !== 'object'
+|| !legacy.data.entries || typeof legacy.data.entries !== 'object') continue;
+let touched = false;
+for (const entry of Object.values(legacy.data.entries)) {
+if (isMemoryEntry(entry) && !entry.disable) { entry.disable = true; touched = true; }
+}
+if (touched) {
+try { await context.saveWorldInfo(legacy.name, legacy.data, true); }
+catch (e) { warn('disable legacy memory entry failed:', legacy.name, e); }
+}
+}
+if (legacyBooks.length) {
+toast('info', `记忆册已迁移到「${lorebookName}」，旧书${legacyBooks.map((legacy) => `「${legacy.name}」`).join('、')}条目已停用，可手动删除。`);
+}
 persistBook(context);
 refreshPanelStatusSafe();
 return true;
@@ -3759,6 +3900,16 @@ return true;
 function refreshPanelStatusSafe() {
 try {
 if (typeof refreshPanelStatus === 'function') refreshPanelStatus();
+} catch (e) { /* panel not ready */ }
+}
+
+function refreshExtractionPanelSafe() {
+refreshPanelStatusSafe();
+try {
+if (typeof refreshBookEditor === 'function') refreshBookEditor();
+} catch (e) { /* panel not ready */ }
+try {
+if (typeof refreshDiff === 'function') refreshDiff();
 } catch (e) { /* panel not ready */ }
 }
 
@@ -3871,12 +4022,14 @@ return false;
 checkHistory(context, book);
 book = getBook(context);
 
-const eligible = eligibleCount(context, settings);
-const target = mode === 'big'? eligible: Math.max(book.cursor, eligible);
+const plan = extractionPlan(context, book, settings, { manual });
+const target = plan.target;
 const from = Math.min(book.cursor, target);
 const transcript = buildTranscript(context, from, target, book);
 if (!transcript && mode!== 'big') {
-if (manual) toast('info', '没有新的剧情可提炼（最近原文保留中）');
+if (manual) toast('info', plan.pendingRounds > 0
+  ? '待提炼楼层里没有可读剧情原文'
+  : '没有新的完整轮次可提炼');
 return false;
 }
 if (!transcript &&!bookHasContent(book)) {
@@ -3951,9 +4104,7 @@ toast('error', `提炼失败，下次自动重试：${e && e.message? e.message:
 return false;
 } finally {
 extracting = false;
-refreshPanelStatusSafe();
-refreshBookEditor();
-refreshDiff();
+refreshExtractionPanelSafe();
 }
 }
 
@@ -3972,8 +4123,8 @@ if (historyDirty(context, book) &&!book.pendingVerify) {
 book.pendingVerify = true;
 persistBook(context);
 }
-const eligible = eligibleCount(context, settings);
-const pendingRounds = Math.floor((eligible - book.cursor) / 2);
+const plan = extractionPlan(context, book, settings);
+const pendingRounds = plan.pendingRounds;
 // Keep the panel count live even when nothing is due for extraction yet;
 // without this it stays frozen at whatever it showed when first opened
 // (e.g. "聊天共 2 条" while the chat has already grown past that).
@@ -4092,7 +4243,7 @@ return `
 </details>
 <label class="checkbox_label" for="cm_hide_extracted">
 <input id="cm_hide_extracted" type="checkbox" />
-<span>隐藏已提炼楼层（生成时不发送旧楼层，靠册子记；聊天记录里仍可见，关掉自动恢复）</span>
+<span>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</span>
 </label>
 <div class="cm-row">
 <label for="cm_small_every">小提炼间隔（轮，3-30）</label>
@@ -4103,7 +4254,7 @@ return `
 <input id="cm_big_every" type="number" min="2" max="20" step="1" class="text_pole" />
 </div>
 <div class="cm-row">
-<label for="cm_keep_recent">保留最近原文（轮，不提炼）</label>
+<label for="cm_keep_recent">保留最近原文（轮，提炼后仍保留）</label>
 <input id="cm_keep_recent" type="number" min="0" max="100" step="1" class="text_pole" />
 </div>
 <div class="cm-row">
@@ -4239,13 +4390,13 @@ return;
 }
 const book = getBook(context);
 const chat = getChat(context);
-const eligible = eligibleCount(context, settings);
-const pendingRounds = Math.max(0, Math.floor((eligible - book.cursor) / 2));
+const plan = extractionPlan(context, book, settings);
+const pendingRounds = plan.pendingRounds;
 const lockCount = lockedItems(book).length;
 const chatOn = chatMemoryEnabled(book);
 const lines = [
 `当前聊天记忆册：${chatOn ? '开' : '关（新聊天默认关；本聊天不建书、不注入、不提炼，手动勾选上面的开关才启用，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
-`聊天共 ${chat.length} 条消息（约 ${Math.floor(chat.length / 2)} 轮），已提炼到第 ${book.cursor} 条，保留最近 ${settings.keepRecentRounds} 轮原文，待提炼约 ${pendingRounds} 轮（满 ${settings.smallEveryRounds} 轮自动提炼）。`,
+`聊天共 ${chat.length} 条消息（约 ${Math.floor(chat.length / 2)} 轮），已提炼到第 ${book.cursor} 条（约第 ${Math.floor(book.cursor / 2)} 轮），待提炼 ${pendingRounds} 轮（每 ${settings.smallEveryRounds} 轮自动小提炼${plan.due ? '，已到提炼点' : `，还差 ${plan.roundsUntilDue} 轮`}）。保留最近 ${settings.keepRecentRounds} 轮原文，与提炼重叠：提炼后原文仍保留，滚出保留区后才可隐藏。`,
 `已完成 ${book.smallsSinceBig || 0}/${settings.bigEverySmalls} 次小提炼，下一次${(book.smallsSinceBig || 0) >= settings.bigEverySmalls - 1 ? '是大总结' : '是小提炼'}。`,
 !chatOn ? '注入世界书：无（当前聊天已关闭）' : book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
 `已隐藏楼层 ${hiddenFloorCount(book, chat)} 楼${settings.hideExtracted ? '' : '（隐藏开关关）'}。`,
