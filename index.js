@@ -5716,8 +5716,12 @@ const filled = template
 // Authoritative date block rides even when a custom prompt has no
 // placeholder for it; parser-critical format rules stay last.
 const customNote = String(settings.customExtractNote || '').trim();
+// 0.6.9: growth + romance stage tracking built into extraction (Chi order 2026-12-27)
+const GROWTH_EXTRACT_NOTE = '在剧情流水、当前状态、关系线、人物台账、信息差之外，持续维护成长线与感情线，只依据正文中实际发生、能指出场景的言行，用平实短句记事实，推测单独标注。成长线按人记：“人名｜原反应→现做法｜促成事件与日期｜代价｜当前步骤（刺痛、抵抗、动摇、试探、反复、沉淀）”；行为、选择或说话方式出现可见变化才推进步骤，单纯情绪记入当前状态，复发时记诱因与收场并保留已有进展。感情线按每一对记：“甲与乙｜阶段（0不相识、1认识、2熟起来、3在意、4暧昧、5摊牌、6确认关系）｜依据事件｜甲的付出与态度｜乙的付出与态度｜未解误会或约定｜下一步所缺条件”；单方好感只记在发出方名下，普通帮忙按帮忙记，每次最多变动一级，升降都写依据。转折点单独长期保留，如初识、首次私联、求助或坦白、拒绝、争吵与和解、越过原有分寸、确认或破裂、事业重大得失、秘密泄露，写清时间、地点、在场者、经过与后果。信息差记为“事情｜谁知道及从何得知｜谁不知道｜谁误以为什么”，区分亲见与听说。新旧记录冲突时以新剧情为准，并留一句变化经过；压缩时优先保留转折点、未了之事、承诺、代价和知情范围，重复日常合并为一句趋势。';
+const withGrowth = (mode === 'small' || mode === 'big' || mode === 'relation')
+? `${filled}\n\n## 成长线与感情阶段提炼（内置要求）\n${GROWTH_EXTRACT_NOTE}` : filled;
 const withCustom = customNote && (mode === 'small' || mode === 'big')
-? `${filled}\n\n## 用户自定义提炼要求（优先遵守，不与格式规则冲突时照此增删内容）\n${customNote}` : filled;
+? `${withGrowth}\n\n## 用户自定义提炼要求（优先遵守，不与格式规则冲突时照此增删内容）\n${customNote}` : withGrowth;
 const withDate = dateContext && !withCustom.includes(dateContext)
 ? `${withCustom}\n\n${dateContext}` : withCustom;
 return mode === 'cognition'? withDate: withDate + FORMAT_APPENDIX + (mode === 'big' ? cardContext : '');
