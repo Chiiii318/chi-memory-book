@@ -1065,7 +1065,8 @@ bigCardFixEnabled: true, // 0.6.3: after big summary, a separate third call inje
 cardWorldBooks: null, // null = auto (books containing 主卡 entries); array = Chi's explicit multi-select
 showFloatingBall: true, // 0.6.3: draggable ball opens the same panel fullscreen; off hides it
 cardTargetWorldBook: '', // where new cards land when the model does not name a book; '' = display only
-keepRecentRounds: 100, // retention/hiding window only; extraction overlaps it
+keepRecentRounds: 100, // fallback retention when no extraction marks yet
+keepExtractions: 3, // retain原文 covered by last N small extractions (Chi 2026-12-27)
 hideExtracted: false, // hide folded floors from generation (is_system)
 wordBudget: '1600–2200字', // 记厚档: per batch (two completed story days)
 cognitionCapacity: 10,
@@ -3831,8 +3832,16 @@ return `${h1}.${h2}`;
 // (small every 6, keep 12): round 6 extracts rounds 1-6, round 12
 // extracts 7-12, round 18 extracts 13-18, while the latest 12 rounds
 // of原文 remain retained throughout.
-function retentionBoundary(context, settings) {
+function retentionBoundary(context, settings, book) {
 const chat = getChat(context);
+// 按小提炼次数保留 (Chi 2026-12-27): keep原文 from the start of
+// the Nth-from-last small extraction; unextracted floors always stay.
+const n = clampInt(settings && settings.keepExtractions, 0, 20, 3);
+const smalls = ((book && book.log) || []).filter((x) => x && x.kind === 'small' && typeof x.from === 'number');
+if (n > 0 && smalls.length) {
+const mark = smalls[Math.max(0, smalls.length - n)];
+return Math.max(0, Math.min(mark.from, chat.length));
+}
 const keep = clampInt(settings && settings.keepRecentRounds, 0, 500, 100);
 return Math.max(0, chat.length - keep * 2);
 }
@@ -3850,7 +3859,7 @@ const resolvedDate = dateInfo === undefined
 const base = {
   cursor, completeCount, pendingRounds, interval,
   dateInfo: resolvedDate || null,
-  retentionBoundary: retentionBoundary(context, settings),
+  retentionBoundary: retentionBoundary(context, settings, book),
 };
 if (!resolvedDate || !resolvedDate.iso) {
 // No reliable story date: original round cadence, unchanged.
@@ -4541,7 +4550,7 @@ if (active) {
 // Hide only floors both folded (before cursor) and outside the
 // keep-recent window; unhide ours that fall outside (rollback,
 // keep-recent grew, chat shrank).
-const end = Math.max(0, Math.min(book.cursor || 0, retentionBoundary(context, settings), chat.length));
+const end = Math.max(0, Math.min(book.cursor || 0, retentionBoundary(context, settings, book), chat.length));
 for (let i = 0; i < chat.length; i++) {
 if (!chat[i]) continue;
 const fp = messageFingerprint(chat[i]);
@@ -6307,8 +6316,8 @@ return `
 </div>
 <div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div>
 <div class="cm-row">
-<label for="cm_keep_recent">保留最近原文（轮，提炼后仍保留）</label>
-<input id="cm_keep_recent" type="number" min="0" max="100" step="1" class="text_pole" />
+<label for="cm_keep_extractions">保留最近几次小提炼的原文</label>
+<input id="cm_keep_extractions" type="number" min="0" max="20" step="1" class="text_pole" />
 </div>
 <div class="cm-row">
 <label for="cm_word_budget">小提炼新增字数目标（默认 1600–2200字，记厚档）</label>
@@ -6419,7 +6428,7 @@ set('cm_big_card_fix', 'checked', settings.bigCardFixEnabled);
 set('cm_upcoming_resident', 'checked', settings.upcomingInResident);
 set('cm_small_every', 'value', settings.smallEveryRounds);
 set('cm_big_every', 'value', settings.bigEverySmalls);
-set('cm_keep_recent', 'value', settings.keepRecentRounds);
+set('cm_keep_extractions', 'value', settings.keepExtractions ?? 3);
 set('cm_sub_url', 'value', settings.subApiUrl);
 set('cm_sub_key', 'value', settings.subApiKey);
 set('cm_sub_model', 'value', settings.subApiModel);
@@ -6879,8 +6888,8 @@ try { await syncLorebookEntry(context, getBook(context), getSettings()); } catch
 });
 on('cm_small_every', 'change', (e) => { updateSetting('smallEveryRounds', clampInt(e.target.value, 3, 30, 6)); syncPanelFromSettings();});
 on('cm_big_every', 'change', (e) => { updateSetting('bigEverySmalls', clampInt(e.target.value, 2, 20, 4)); syncPanelFromSettings();});
-on('cm_keep_recent', 'change', async (e) => {
-updateSetting('keepRecentRounds', clampInt(e.target.value, 0, 500, 100));
+on('cm_keep_extractions', 'change', async (e) => {
+updateSetting('keepExtractions', clampInt(e.target.value, 0, 20, 3));
 syncPanelFromSettings();
 const context = getContextSafe();
 if (context && getChat(context).length) {
