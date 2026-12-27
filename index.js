@@ -6244,6 +6244,84 @@ return String(text)
 .replaceAll('"', '&quot;');
 }
 
+const CM_ICON_PATHS = {
+book: '<path d="M2 5c4-1.5 7-1 10 1 3-2 6-2.5 10-1v14c-4-1.5-7-1-10 1-3-2-6-2.5-10-1zM12 6v14"/>',
+status: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+cognition: '<path d="M6 3h12v18l-6-4-6 4z"/>',
+people: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-7 8-7s7 2 8 7"/>',
+relations: '<circle cx="8" cy="8" r="3.5"/><circle cx="16" cy="16" r="3.5"/><path d="M10.5 10.5l3 3"/>',
+infogap: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+suspense: '<circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/>',
+debts: '<path d="M4 8h14l-4-4M20 16H6l4 4"/>',
+timeline: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+items: '<path d="M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8"/>',
+resolved: '<path d="M5 13l4 4L19 7"/>',
+other: '<path d="M5 12h.01M12 12h.01M19 12h.01"/>',
+forbidden: '<circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/>',
+edit: '<path d="M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3"/>',
+pin: '<path d="M9 3h6l-1 6 4 4H6l4-4zM12 13v8"/>',
+close: '<path d="M6 6l12 12M18 6L6 18"/>',
+};
+function cmIcon(name) {
+return `<svg class="cm-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CM_ICON_PATHS[name] || CM_ICON_PATHS.other}</svg>`;
+}
+
+// Read-only feed built from the editor text; editing still goes through the editor.
+let feedFilter = 'all';
+function renderFeed(text) {
+const feed = panelEl('cm_feed');
+const chips = panelEl('cm_chips');
+if (!feed || !chips) return;
+const sections = splitModuleSections(String(text || '')) || {};
+const shown = MODULES.filter((m) => { const body = (sections[m.id] || '').trim(); return body && body !== '无' && !/^[^\n]*\n无$/.test(body); });
+if (feedFilter !== 'all' && !shown.some((m) => m.id === feedFilter)) feedFilter = 'all';
+chips.innerHTML = shown.length ? [{ id: 'all', label: '全部' }, ...shown].map((m) => `<button type="button" data-cm-chip="${m.id}" aria-pressed="${m.id === feedFilter}">${m.label}</button>`).join('') : '';
+if (!shown.length) { feed.innerHTML = '<div class="cm-empty">这一局还没有记忆内容。</div>'; return; }
+feed.innerHTML = shown.filter((m) => feedFilter === 'all' || m.id === feedFilter).map((m) => {
+const body = escapeHtml(sections[m.id].trim().replace(/^表头[：:].*\n?/gm, '')).replaceAll('📌', cmIcon('pin'));
+return `<div class="cm-post" data-cm-mod="${m.id}">
+<div class="cm-rail"><div class="cm-avatar">${cmIcon(m.id)}</div></div>
+<div class="cm-post-main"><b>${m.label}</b>
+<div class="cm-post-body">${body}</div>
+<div class="cm-post-actions"><button type="button" data-cm-expand>展开</button><button type="button" data-cm-edit>${cmIcon('edit')}编辑</button></div>
+</div></div>`;
+}).join('');
+}
+
+function handlePanelViewClick(panel, e) {
+const hit = (sel) => e.target.closest && e.target.closest(sel);
+const tab = hit('[data-cm-tab]');
+if (tab) {
+const name = tab.getAttribute('data-cm-tab');
+panel.querySelectorAll('[data-cm-tab]').forEach((el) => el.setAttribute('aria-selected', String(el === tab)));
+panel.querySelectorAll('[data-cm-page]').forEach((el) => { el.hidden = el.getAttribute('data-cm-page') !== name; });
+return;
+}
+const chip = hit('[data-cm-chip]');
+if (chip) {
+feedFilter = chip.getAttribute('data-cm-chip');
+const editor = panelEl('cm_book_editor');
+renderFeed(editor ? editor.value : '');
+return;
+}
+const more = hit('[data-cm-status]');
+if (more) {
+const open = more.closest('.cm-hero').classList.toggle('cm-open');
+more.textContent = open ? '收起' : '详细状态';
+return;
+}
+const expand = hit('[data-cm-expand]');
+if (expand) {
+const open = expand.closest('.cm-post').classList.toggle('cm-open');
+expand.textContent = open ? '收起' : '展开';
+return;
+}
+if (hit('[data-cm-edit]')) {
+const wrap = panel.querySelector('#cm_editor_wrap');
+if (wrap) { wrap.open = true; wrap.scrollIntoView({ block: 'start' }); }
+}
+}
+
 function buildPanelHtml() {
 const moduleChecks = MODULES.map((m) => `
 <label class="checkbox_label" for="cm_mod_${m.id}" title="${escapeHtml(m.hint)}">
@@ -6258,20 +6336,79 @@ return `
 <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
 </div>
 <div class="inline-drawer-content">
-<label class="checkbox_label" for="cm_enabled">
+<div class="cm-tabs" role="tablist">
+<button type="button" role="tab" data-cm-tab="book" aria-selected="true">册子</button>
+<button type="button" role="tab" data-cm-tab="set" aria-selected="false">设置</button>
+<button type="button" role="tab" data-cm-tab="adv" aria-selected="false">高级</button>
+</div>
+<div class="cm-page" data-cm-page="book">
+<div class="cm-hero">
+<div><b>当前聊天</b><div id="cm_status" class="cm-status"></div><button type="button" class="cm-more" data-cm-status>详细状态</button></div>
+<div class="cm-ring">${cmIcon('book')}</div>
+</div>
+<div class="cm-buttons">
+<button type="button" id="cm_run_small" class="menu_button">小提炼</button>
+<button type="button" id="cm_run_big" class="menu_button">大总结</button>
+<button type="button" id="cm_reroll" class="menu_button">重roll</button>
+</div>
+<div id="cm_card_fix_pending" class="cm-diff"></div>
+<div id="cm_chips" class="cm-chips"></div>
+<div id="cm_feed"></div>
+<details id="cm_editor_wrap">
+<summary>编辑全文</summary>
+<div class="cm-hint">保存后立即生效，手改的行自动锁定。行首的图钉符号代表锁定，删掉即解锁。</div>
+<textarea id="cm_book_editor" rows="16" class="text_pole"></textarea>
+<div class="cm-buttons">
+<button type="button" id="cm_save_book" class="menu_button">保存册子修改</button>
+<button type="button" id="cm_reload_book" class="menu_button">重新读取</button>
+</div>
+</details>
+<details>
+<summary>上次变更与冲突（可撤销 / 采纳）</summary>
+<div id="cm_diff" class="cm-diff"></div>
+</details>
+</div>
+<div class="cm-page" data-cm-page="set" hidden>
+<div class="cm-section">基本</div>
+<label class="checkbox_label cm-switch" for="cm_enabled">
+<span class="cm-t">启用记忆册<small>关闭后停止提炼和注入</small></span>
 <input id="cm_enabled" type="checkbox" />
-<span>启用记忆册（关闭后停止提炼，注入条目停用）</span>
 </label>
-<label class="checkbox_label" for="cm_show_ball">
-<input id="cm_show_ball" type="checkbox" />
-<span>显示悬浮球（默认开：聊天页小球可拖动，点开记忆册全屏面板，不用进扩展里找；关掉只留扩展入口）</span>
-</label>
-<label class="checkbox_label" for="cm_chat_enabled">
+<label class="checkbox_label cm-switch" for="cm_chat_enabled">
+<span class="cm-t">当前聊天使用<small>新聊天默认关，只管这一局</small></span>
 <input id="cm_chat_enabled" type="checkbox" />
-<span>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</span>
 </label>
+<label class="checkbox_label cm-switch" for="cm_show_ball">
+<span class="cm-t">显示悬浮球<small>在聊天页快速打开</small></span>
+<input id="cm_show_ball" type="checkbox" />
+</label>
+<label class="checkbox_label cm-switch" for="cm_hide_extracted">
+<span class="cm-t">隐藏已提炼楼层<small>省 token，关掉即恢复</small></span>
+<input id="cm_hide_extracted" type="checkbox" />
+</label>
+<label class="checkbox_label cm-switch" for="cm_calendar_link">
+<span class="cm-t">日历联动<small>按故事日期总结</small></span>
+<input id="cm_calendar_link" type="checkbox" />
+</label>
+<div class="cm-section">总结节奏</div>
+<div class="cm-row">
+<label for="cm_small_every_days">小总结：每几个故事日</label>
+<input id="cm_small_every_days" type="number" min="1" max="14" step="1" class="text_pole" />
+</div>
+<div class="cm-row">
+<label for="cm_big_every_days">大总结：每几个故事日</label>
+<input id="cm_big_every_days" type="number" min="7" max="90" step="1" class="text_pole" />
+</div>
+<div class="cm-row">
+<label for="cm_small_every">无日历：每几轮小提炼</label>
+<input id="cm_small_every" type="number" min="3" max="30" step="1" class="text_pole" />
+</div>
+<div class="cm-row">
+<label for="cm_big_every">无日历：几次小提炼后大总结</label>
+<input id="cm_big_every" type="number" min="2" max="20" step="1" class="text_pole" />
+</div>
 <details id="cm_chat_list_wrap">
-<summary>选择使用记忆册的聊天（拉取全部聊天，勾选才用；未勾默认关）</summary>
+<summary>选择使用记忆册的聊天</summary>
 <div class="cm-buttons">
 <button type="button" id="cm_fetch_chats" class="menu_button">拉取聊天列表</button>
 </div>
@@ -6279,51 +6416,37 @@ return `
 <div id="cm_chat_list_hint" class="cm-hint">点「拉取聊天列表」列出全部聊天，勾选哪局哪局用记忆；当前聊天会标明。勾了还没打开的聊天，下次打开它时生效。</div>
 <div id="cm_chat_list" class="cm-chat-list"></div>
 </details>
-<label class="checkbox_label" for="cm_hide_extracted">
-<input id="cm_hide_extracted" type="checkbox" />
-<span>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</span>
-</label>
-<label class="checkbox_label" for="cm_calendar_link">
-<input id="cm_calendar_link" type="checkbox" />
-<span>日历联动（读剧情日历/构画的故事日期，按完整日子总结；没装日历自动退回按轮）</span>
-</label>
-<div class="cm-row">
-<label for="cm_small_every_days">小总结：每 N 个故事日（总结已过完的日子，如 1、2 号过完，3 号一开始总结 1–2 号）</label>
-<input id="cm_small_every_days" type="number" min="1" max="14" step="1" class="text_pole" />
+<details class="cm-help">
+<summary>详细说明</summary>
+<div class="cm-hint"><p><b>启用记忆册</b><br>启用记忆册（关闭后停止提炼，注入条目停用）</p><p><b>当前聊天使用</b><br>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</p><p><b>显示悬浮球</b><br>显示悬浮球（默认开：聊天页小球可拖动，点开记忆册全屏面板，不用进扩展里找；关掉只留扩展入口）</p><p><b>隐藏已提炼楼层</b><br>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</p><p><b>日历联动</b><br>日历联动（读剧情日历/构画的故事日期，按完整日子总结；没装日历自动退回按轮）</p><p>小总结：每 N 个故事日（总结已过完的日子，如 1、2 号过完，3 号一开始总结 1–2 号）</p><p>大总结：每 N 个故事日（约一个月，完整日子）</p><p>无日历时小提炼间隔（轮，3-30）</p><p>无日历时大总结：每 N 次小提炼</p><div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div></div>
+</details>
 </div>
-<div class="cm-row">
-<label for="cm_big_every_days">大总结：每 N 个故事日（约一个月，完整日子）</label>
-<input id="cm_big_every_days" type="number" min="7" max="90" step="1" class="text_pole" />
-</div>
-<label class="checkbox_label" for="cm_big_verify">
+<div class="cm-page" data-cm-page="adv" hidden>
+<div class="cm-section">大总结</div>
+<label class="checkbox_label cm-switch" for="cm_big_verify">
+<span class="cm-t">大总结二次检查<small>多调用一次 API 查逻辑问题</small></span>
 <input id="cm_big_verify" type="checkbox" />
-<span>大总结二次检查（默认开：大总结多调用一次 API，拿原文对照草稿专查逻辑问题——时间线矛盾、状态与流水冲突、信息差泄漏、漏记重复等，只输出修正行；检查失败保留第一次草稿，不丢大总结。关掉走一段式）</span>
 </label>
-<label class="checkbox_label" for="cm_big_card_fix">
+<label class="checkbox_label cm-switch" for="cm_big_card_fix">
+<span class="cm-t">大总结后纠偏补卡<small>确认后才写回世界书</small></span>
 <input id="cm_big_card_fix" type="checkbox" />
-<span>大总结后纠偏补卡（默认开：大总结共三次调用——总结、二次检查、再单独一次注入全部人物主卡/详情所在本对照流水台账产出纠偏清单、补卡与剧情规划，不占大总结注意力；非人物本不注入，纠偏补卡在下方确认后才写回，剧情规划只展示，第三次失败不影响大总结、可单独重试）</span>
 </label>
 <details id="cm_card_world_wrap">
-<summary>人设卡世界书（大总结注入哪些本 / 补卡写到哪本）</summary>
+<summary>人设卡世界书</summary>
 <div class="cm-hint">默认自动勾选所有含「主卡」条目的本（全部人物本都进）；勾选增删后按你的选择注入。补卡目标书未选时按模型注明的书写入，模型也没注明则只展示不写入。</div>
 <div class="cm-buttons"><button type="button" id="cm_card_world_refresh" class="menu_button">刷新世界书列表</button><button type="button" id="cm_card_fix_retry" class="menu_button">单独跑纠偏补卡</button></div>
 <div id="cm_card_world_list" class="cm-chat-list"></div>
 <label class="cm-field"><span>补卡默认写入</span><select id="cm_card_target" class="text_pole"></select></label>
 </details>
-<div id="cm_card_fix_pending" class="cm-diff"></div>
-<label class="checkbox_label" for="cm_upcoming_resident">
+<div class="cm-section">提炼</div>
+<label class="checkbox_label cm-switch" for="cm_upcoming_resident">
+<span class="cm-t">将至事项常驻注入<small>默认关，避免和日历重复</small></span>
 <input id="cm_upcoming_resident" type="checkbox" />
-<span>未来7天将至事项进常驻注入（默认关：剧情日历自己已注入，避免重复；将至事项始终会进提炼提示词）</span>
 </label>
-<div class="cm-row">
-<label for="cm_small_every">无日历时小提炼间隔（轮，3-30）</label>
-<input id="cm_small_every" type="number" min="3" max="30" step="1" class="text_pole" />
-</div>
-<div class="cm-row">
-<label for="cm_big_every">无日历时大总结：每 N 次小提炼</label>
-<input id="cm_big_every" type="number" min="2" max="20" step="1" class="text_pole" />
-</div>
-<div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div>
+<label class="checkbox_label cm-switch" for="cm_replay_enabled">
+<span class="cm-t">混合回放<small>关键词加向量召回旧剧情</small></span>
+<input id="cm_replay_enabled" type="checkbox" />
+</label>
 <div class="cm-row">
 <label for="cm_keep_extractions">保留最近几次小提炼的原文</label>
 <input id="cm_keep_extractions" type="number" min="0" max="20" step="1" class="text_pole" />
@@ -6340,10 +6463,19 @@ return `
 <label for="cm_cognition_capacity">常驻认知容量（8-12）</label>
 <input id="cm_cognition_capacity" type="number" min="8" max="12" step="1" class="text_pole" />
 </div>
-<label class="checkbox_label" for="cm_replay_enabled">
-<input id="cm_replay_enabled" type="checkbox" />
-<span>混合回放（关键词+向量；无 embedding key 时只用关键词）</span>
-</label>
+<div class="cm-section">接口与提示词</div>
+<details>
+<summary>副 API（可选，不填用主 API）</summary>
+<label class="cm-field"><span>API 地址（OpenAI 兼容，如 https://api.deepseek.com/v1）</span>
+<input id="cm_sub_url" type="text" class="text_pole" autocomplete="off" /></label>
+<label class="cm-field"><span>密钥（只存本地设置）</span>
+<input id="cm_sub_key" type="password" class="text_pole" autocomplete="off" /></label>
+<div class="cm-field"><span>模型名</span>
+<div class="cm-model-row"><input id="cm_sub_model" type="text" class="text_pole" autocomplete="off" /><button type="button" id="cm_sub_fetch" class="menu_button cm-fetch-btn">拉取模型</button></div>
+<select id="cm_sub_model_select" class="text_pole cm-model-select" hidden></select>
+<div id="cm_sub_fetch_hint" class="cm-hint" hidden></div>
+</div>
+</details>
 <details>
 <summary>Embedding（可选，似的小饭锅 Qwen3-Embedding-4B；不通退备用 bge-m3）</summary>
 <label class="cm-field"><span>主地址（OpenAI 兼容 /v1）</span><input id="cm_emb_url" type="text" class="text_pole" autocomplete="off" /></label>
@@ -6361,20 +6493,6 @@ return `
 <div id="cm_emb_fb_fetch_hint" class="cm-hint" hidden></div>
 </div>
 </details>
-<div>册子模块（关掉的模块不注入、提炼时不更新，内容保留不清空）</div>
-<div class="cm-modules">${moduleChecks}</div>
-<details>
-<summary>副 API（可选，不填用主 API）</summary>
-<label class="cm-field"><span>API 地址（OpenAI 兼容，如 https://api.deepseek.com/v1）</span>
-<input id="cm_sub_url" type="text" class="text_pole" autocomplete="off" /></label>
-<label class="cm-field"><span>密钥（只存本地设置）</span>
-<input id="cm_sub_key" type="password" class="text_pole" autocomplete="off" /></label>
-<div class="cm-field"><span>模型名</span>
-<div class="cm-model-row"><input id="cm_sub_model" type="text" class="text_pole" autocomplete="off" /><button type="button" id="cm_sub_fetch" class="menu_button cm-fetch-btn">拉取模型</button></div>
-<select id="cm_sub_model_select" class="text_pole cm-model-select" hidden></select>
-<div id="cm_sub_fetch_hint" class="cm-hint" hidden></div>
-</div>
-</details>
 <details>
 <summary>小提炼提示词（留空用内置版）</summary>
 <div class="cm-hint">占位符：{{currentTurn}} 当前轮次、{{wordBudget}} 字数目标、{{modeNote}} 模式、{{book}} 旧册子、{{transcript}} 新剧情、{{storyDate}} 权威故事日期与未来7天将至事项（有日历联动时）。输出须为增量格式（模块标题 + 行首 +/~/&gt;/-/!）。格式硬规则由代码自动追加在末尾，自定义也不会丢。</div>
@@ -6390,24 +6508,16 @@ return `
 <div class="cm-hint">大总结后独立重选，默认10条。输出五栏：类别｜涉及人物｜印证:N｜依据:来源｜认知内容。</div>
 <textarea id="cm_prompt_cognition" rows="10" class="text_pole"></textarea>
 </details>
-<div class="cm-buttons">
-<button type="button" id="cm_run_small" class="menu_button">现在小提炼</button>
-<button type="button" id="cm_run_big" class="menu_button">现在大总结</button>
-<button type="button" id="cm_reroll" class="menu_button">重roll上次提炼</button>
-</div>
-<div id="cm_status" class="cm-status"></div>
-<details open>
-<summary>上次变更与冲突（可撤销 / 采纳）</summary>
-<div id="cm_diff" class="cm-diff"></div>
+<details>
+<summary>册子模块</summary>
+<div class="cm-hint">关掉的模块不注入、提炼时不更新，内容保留。</div>
+<div class="cm-modules">${moduleChecks}</div>
 </details>
-<details open>
-<summary>当前聊天记忆册（可直接改，保存后立即生效；行首📌=锁定，删掉📌解锁，手改行自动锁定）</summary>
-<textarea id="cm_book_editor" rows="16" class="text_pole"></textarea>
-<div class="cm-buttons">
-<button type="button" id="cm_save_book" class="menu_button">保存册子修改</button>
-<button type="button" id="cm_reload_book" class="menu_button">重新读取</button>
-</div>
+<details class="cm-help">
+<summary>详细说明</summary>
+<div class="cm-hint"><p><b>大总结二次检查</b><br>大总结二次检查（默认开：大总结多调用一次 API，拿原文对照草稿专查逻辑问题——时间线矛盾、状态与流水冲突、信息差泄漏、漏记重复等，只输出修正行；检查失败保留第一次草稿，不丢大总结。关掉走一段式）</p><p><b>大总结后纠偏补卡</b><br>大总结后纠偏补卡（默认开：大总结共三次调用——总结、二次检查、再单独一次注入全部人物主卡/详情所在本对照流水台账产出纠偏清单、补卡与剧情规划，不占大总结注意力；非人物本不注入，纠偏补卡在下方确认后才写回，剧情规划只展示，第三次失败不影响大总结、可单独重试）</p><p><b>将至事项常驻注入</b><br>未来7天将至事项进常驻注入（默认关：剧情日历自己已注入，避免重复；将至事项始终会进提炼提示词）</p><p><b>混合回放</b><br>混合回放（关键词+向量；无 embedding key 时只用关键词）</p></div>
 </details>
+</div>
 </div>
 </div>
 </div>`;
@@ -6564,13 +6674,13 @@ const cadenceLine = dateInfo && dateInfo.iso
 ? `日期来源：${dateInfo.source} ${dateInfo.iso}。按完整日子总结：本期自 ${plan.smallAnchor} 起，${plan.nextSmallDate} 一开始总结已过完的 ${settings.smallEveryDays} 天${plan.due && plan.reason === 'days' ? '（已到点）' : ''}；大总结本期自 ${plan.bigAnchor} 起，约 ${plan.nextBigDate} 审计已过完的约一个月。${plan.approxBoundary ? '当天开始的楼层边界缺失（旧局/中途装日历），本批边界为近似。' : ''}`
 : `日期来源：无（${(dateInfo && dateInfo.reason) || '未检测到日历'}），按轮提炼：每 ${settings.smallEveryRounds} 轮自动小提炼${plan.due ? '，已到提炼点' : `，还差 ${plan.roundsUntilDue} 轮`}；已完成 ${book.smallsSinceBig || 0}/${settings.bigEverySmalls} 次小提炼，下一次${(book.smallsSinceBig || 0) >= settings.bigEverySmalls - 1 ? '是大总结' : '是小提炼'}。`;
 const lines = [
-`当前聊天记忆册：${chatOn ? '开' : '关（新聊天默认关；本聊天不建书、不注入、不提炼，手动勾选上面的开关才启用，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
+`当前聊天记忆册：${chatOn ? '开' : '关（新聊天默认关；本聊天不建书、不注入、不提炼，在「设置」里打开才启用，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
 cadenceLine,
 ...(upcoming.length ? [`未来7天将至：${upcoming.slice(0, 8).map((ev) => `${ev.date || ev.label} ${ev.name}${ev.planned ? '（规划）' : ''}`).join('；')}。`] : []),
 `聊天共 ${chat.length} 条消息（约 ${Math.floor(chat.length / 2)} 轮），已提炼到第 ${book.cursor} 条（约第 ${Math.floor(book.cursor / 2)} 轮），待提炼 ${pendingRounds} 轮。保留最近 ${settings.keepExtractions ?? 3} 次小提炼的原文，未提炼的全保留，更早的提炼后才可隐藏。`,
 !chatOn ? '注入世界书：无（当前聊天已关闭）' : book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
 `已隐藏楼层 ${hiddenFloorCount(book, chat)} 楼${settings.hideExtracted ? '' : '（隐藏开关关）'}。`,
-`锁定条目 ${lockCount} 条${lockCount > 15? '，偏多，册子可能变僵，建议清理一些📌': ''}。`,
+`锁定条目 ${lockCount} 条${lockCount > 15? '，偏多，册子可能变僵，建议清理一些': ''}。`,
 ];
 if (book.lastBigVerify && book.lastBigVerify.note) {
 lines.push(`上次大总结二次检查：${book.lastBigVerify.note}。`);
@@ -6579,7 +6689,7 @@ if (book.pendingVerify) lines.push('已提炼历史被改动过，下次提炼�
 if (book.conflicts && book.conflicts.length) lines.push(`有 ${book.conflicts.length} 条与锁定行冲突，在下方处理。`);
 if (extracting) lines.push('正在提炼中…');
 if (book.lastExtractAt) lines.push(`上次提炼：${new Date(book.lastExtractAt).toLocaleString()}`);
-el.textContent = lines.join(' ');
+el.textContent = lines.join('\n');
 }
 
 function changeLineText(item) {
@@ -6634,8 +6744,10 @@ function refreshBookEditor() {
 const editor = panelEl('cm_book_editor');
 if (!editor || document.activeElement === editor) return;
 const context = getContextSafe();
-if (!context ||!getChat(context).length) { editor.value = ''; return;}
-editor.value = assembleBookText(getBook(context), getSettings());
+if (!context ||!getChat(context).length) { editor.value = ''; renderFeed(''); return;}
+const book = getBook(context);
+editor.value = assembleBookText(book, getSettings());
+renderFeed(bookHasContent(book) ? editor.value : '');
 }
 
 async function saveBookFromEditor() {
@@ -6945,6 +7057,7 @@ refreshBookEditor();
 on('cm_run_small', 'click', () => runExtraction('small', { manual: true}));
 on('cm_run_big', 'click', () => runExtraction('big', { manual: true}));
 on('cm_reroll', 'click', () => rerollLastExtraction());
+panel.addEventListener('click', (e) => handlePanelViewClick(panel, e));
 on('cm_save_book', 'click', () => saveBookFromEditor());
 on('cm_reload_book', 'click', () => { refreshBookEditor(); refreshPanelStatus(); refreshDiff();});
 panel.addEventListener('click', async (e) => {
@@ -7003,11 +7116,10 @@ panel.parentNode.insertBefore(panelPlaceholder, panel);
 }
 const overlay = document.createElement('div');
 overlay.id = OVERLAY_ID;
-overlay.innerHTML = '<div class="cm-overlay-head"><b>记忆册</b><button type="button" class="cm-overlay-close" aria-label="关闭记忆册">✕</button></div><div class="cm-overlay-body"></div><button type="button" class="cm-overlay-exit" aria-label="退出记忆册">退出</button>';
+overlay.innerHTML = `<div class="cm-overlay-head"><b>记忆册</b><button type="button" class="cm-overlay-close" aria-label="关闭记忆册">${cmIcon('close')}</button></div><div class="cm-overlay-body"></div>`;
 overlay.querySelector('.cm-overlay-body').appendChild(panel);
 document.body.appendChild(overlay);
 overlay.querySelector('.cm-overlay-close').addEventListener('click', closeFullscreenPanel);
-overlay.querySelector('.cm-overlay-exit').addEventListener('click', closeFullscreenPanel);
 const drawerContent = panel.querySelector('.inline-drawer-content');
 if (drawerContent) drawerContent.style.display = '';
 syncPanelFromSettings();
