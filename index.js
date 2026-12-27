@@ -1068,7 +1068,8 @@ cardTargetWorldBook: '', // where new cards land when the model does not name a 
 keepRecentRounds: 100, // fallback retention when no extraction marks yet
 keepExtractions: 3, // retain原文 covered by last N small extractions (Chi 2026-12-27)
 hideExtracted: false, // hide folded floors from generation (is_system)
-wordBudget: '1600–2200字', // 记厚档: per batch (two completed story days)
+wordBudget: '1600–2200字',
+customExtractNote: '', // Chi 自定义提炼要求, injected into small/big prompts // 记厚档: per batch (two completed story days)
 cognitionCapacity: 10,
 replayEnabled: true,
 embeddingUrl: '', // 似的小饭锅等 OpenAI 兼容 /v1 地址，用户填
@@ -1222,7 +1223,7 @@ merged.keepRecentRounds = clampInt(merged.keepRecentRounds, 0, 500, 100);
 merged.smallEveryDays = clampInt(merged.smallEveryDays, 1, 14, 2);
 merged.bigEveryDays = clampInt(merged.bigEveryDays, 7, 90, 30);
 merged.bigRoundFallback = clampInt(merged.bigRoundFallback, 24, 200, 60);
-for (const key of ['subApiUrl', 'subApiKey', 'subApiModel', 'promptSmall', 'promptBig', 'promptCognition', 'promptRelation', 'prompt', 'wordBudget', 'embeddingUrl', 'embeddingKey', 'embeddingModel', 'embeddingFallbackUrl', 'embeddingFallbackKey', 'embeddingFallbackModel']) {
+for (const key of ['subApiUrl', 'subApiKey', 'subApiModel', 'promptSmall', 'promptBig', 'promptCognition', 'promptRelation', 'prompt', 'wordBudget', 'customExtractNote', 'embeddingUrl', 'embeddingKey', 'embeddingModel', 'embeddingFallbackUrl', 'embeddingFallbackKey', 'embeddingFallbackModel']) {
 if (typeof merged[key]!== 'string') merged[key] = '';
 }
 if (!merged.wordBudget.trim()) merged.wordBudget = defaultSettings.wordBudget;
@@ -5714,8 +5715,11 @@ const filled = template
 .replaceAll('{{periodRange}}', periodRange || '（无可靠故事日期，按本批原文范围）');
 // Authoritative date block rides even when a custom prompt has no
 // placeholder for it; parser-critical format rules stay last.
-const withDate = dateContext && !filled.includes(dateContext)
-? `${filled}\n\n${dateContext}` : filled;
+const customNote = String(settings.customExtractNote || '').trim();
+const withCustom = customNote && (mode === 'small' || mode === 'big')
+? `${filled}\n\n## 用户自定义提炼要求（优先遵守，不与格式规则冲突时照此增删内容）\n${customNote}` : filled;
+const withDate = dateContext && !withCustom.includes(dateContext)
+? `${withCustom}\n\n${dateContext}` : withCustom;
 return mode === 'cognition'? withDate: withDate + FORMAT_APPENDIX + (mode === 'big' ? cardContext : '');
 }
 
@@ -6325,6 +6329,10 @@ return `
 <input id="cm_word_budget" type="text" class="text_pole" autocomplete="off" />
 </div>
 <div class="cm-row">
+<label for="cm_custom_extract">自定义提炼要求（写给小提炼/大总结，如多记什么、少记什么）</label>
+<textarea id="cm_custom_extract" class="text_pole" rows="4" placeholder="例：多记粉圈舆论和热搜变化；少记吃饭穿衣；人物台账多写当前处境"></textarea>
+</div>
+<div class="cm-row">
 <label for="cm_cognition_capacity">常驻认知容量（8-12）</label>
 <input id="cm_cognition_capacity" type="number" min="8" max="12" step="1" class="text_pole" />
 </div>
@@ -6434,6 +6442,7 @@ set('cm_sub_url', 'value', settings.subApiUrl);
 set('cm_sub_key', 'value', settings.subApiKey);
 set('cm_sub_model', 'value', settings.subApiModel);
 set('cm_word_budget', 'value', settings.wordBudget);
+set('cm_custom_extract', 'value', settings.customExtractNote || '');
 set('cm_prompt_small', 'value', settings.promptSmall);
 set('cm_prompt_big', 'value', settings.promptBig);
 set('cm_prompt_cognition', 'value', settings.promptCognition || '');
@@ -6901,6 +6910,7 @@ refreshPanelStatus();
 on('cm_sub_url', 'change', (e) => updateSetting('subApiUrl', e.target.value.trim()));
 on('cm_sub_key', 'change', (e) => updateSetting('subApiKey', e.target.value.trim()));
 on('cm_sub_model', 'change', (e) => updateSetting('subApiModel', e.target.value.trim()));
+on('cm_custom_extract', 'change', (e) => { updateSetting('customExtractNote', e.target.value.trim()); syncPanelFromSettings();});
 on('cm_word_budget', 'change', (e) => { updateSetting('wordBudget', e.target.value.trim() || defaultSettings.wordBudget); syncPanelFromSettings();});
 on('cm_prompt_small', 'change', (e) => updateSetting('promptSmall', e.target.value));
 on('cm_prompt_big', 'change', (e) => updateSetting('promptBig', e.target.value));
