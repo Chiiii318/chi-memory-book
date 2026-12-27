@@ -39,6 +39,8 @@ const MODULES = [
 { id: 'cognition', label: '常驻认知', hint: '门牌语义层：默认10条，类别｜涉及人物｜印证:N｜依据:来源｜认知内容'},
 { id: 'people', label: '人物台账', hint: '每人一行，以姓名为键：别名、身份位置、当前处境、要紧细节；关系归关系线'},
 { id: 'relations', label: '关系线', hint: '每对人物一行，双向态度分开记：甲↔乙｜甲→乙｜乙→甲｜定性｜最近节点，带 [R编号]'},
+{ id: 'growth', label: '成长线', hint: '每人一行：原反应→现做法、促成事件、代价、当前步骤，带 [G编号]'},
+{ id: 'romance', label: '感情线', hint: '每一对一行：阶段0-6、依据、双向付出态度、未解约定、所缺条件，带 [Y编号]'},
 { id: 'infogap', label: '信息差', hint: 'L0-L4 分级五项：事项/知情/真相/不知情者以为/表面口径，每条带 [I编号]'},
 { id: 'suspense', label: '悬念簿', hint: '未兑现事项与伏笔，每条带 [S编号]、埋设/提及轮次与触发词'},
 { id: 'debts', label: '旧账', hint: '人情、承诺、梁子与微承诺，每条带 [D编号]'},
@@ -52,7 +54,7 @@ const MODULES = [
 // Modules whose lines carry code-assigned short IDs so the extraction model
 // only copies a few characters to update a line. People are keyed by name
 // ('P:'+name internally); status stays plain text.
-const ID_PREFIX = { cognition: 'C', relations: 'R', infogap: 'I', suspense: 'S', debts: 'D', timeline: 'T', items: 'W', resolved: 'F', other: 'O', forbidden: 'X'};
+const ID_PREFIX = { cognition: 'C', relations: 'R', growth: 'G', romance: 'Y', infogap: 'I', suspense: 'S', debts: 'D', timeline: 'T', items: 'W', resolved: 'F', other: 'O', forbidden: 'X'};
 const PREFIX_MODULE = Object.fromEntries(Object.entries(ID_PREFIX).map(([m, p]) => [p, m]));
 
 // Column headers rendered under each tabular module title (editor,
@@ -63,6 +65,8 @@ const TABLE_HEADERS = {
 cognition: '类别｜涉及人物｜印证｜依据｜认知内容',
 people: '姓名｜别名｜身份位置｜当前处境｜要紧细节',
 relations: '人物对｜甲→乙（称呼/态度/边界/最近变化）｜乙→甲（称呼/态度/边界/最近变化）｜定性｜最近节点｜历史索引',
+growth: '[编号] 人名｜原反应→现做法｜促成事件与日期｜代价｜当前步骤',
+romance: '[编号] 甲与乙｜阶段｜依据事件｜甲的付出与态度｜乙的付出与态度｜未解误会或约定｜下一步所缺条件',
 infogap: '[编号] 等级与事项｜知情名单｜真相｜不知情者以为｜表面口径',
 suspense: '[编号] 未解事项｜埋设/最近提及轮次｜触发词',
 debts: '[编号] 谁欠谁/承诺内容｜成立时间｜期限/条件｜当前进度',
@@ -77,6 +81,58 @@ return TABLE_HEADERS[moduleId] ? `表头：${TABLE_HEADERS[moduleId]}` : '';
 }
 function isTableHeaderLine(line) {
 return String(line || '').trim().startsWith('表头：');
+}
+
+// 0.7.1 custom modules: user-defined titled sections, each extracted,
+// stored and injected as its own green entry. No custom module = no
+// chip/feed section in the panel (Chi: no placeholder).
+function sanitizeCustomTitle(title) {
+return String(title || '').replace(/[#\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 24);
+}
+function normalizeCustomModules(list, legacyNote = '') {
+const out = [];
+const seenTitles = new Set(MODULES.flatMap((m) => [m.label, ...(m.aliases || [])]));
+const seenIds = new Set();
+for (const raw of Array.isArray(list) ? list : []) {
+if (!raw || typeof raw !== 'object') continue;
+let title = sanitizeCustomTitle(raw.title);
+if (!title) continue;
+if (seenTitles.has(title)) title = sanitizeCustomTitle(`${title}（自定义）`);
+if (!title || seenTitles.has(title)) continue;
+let id = String(raw.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 32);
+if (!id || seenIds.has(id)) id = `c${out.length + 1}`;
+while (seenIds.has(id)) id = `${id}x`;
+seenTitles.add(title); seenIds.add(id);
+out.push({ id, title, note: String(raw.note || '').trim(), enabled: raw.enabled !== false });
+}
+const legacy = String(legacyNote || '').trim();
+if (!out.length && legacy) out.push({ id: 'c1', title: '自定义提炼', note: legacy, enabled: true });
+return out;
+}
+function customModulesOf(settings) {
+return normalizeCustomModules(settings && settings.customModules, settings && settings.customExtractNote);
+}
+function allModules(settings) {
+return [...MODULES, ...customModulesOf(settings).map((c) => ({
+id: `custom:${c.id}`, label: c.title, hint: c.note || '自定义模块', custom: true, customId: c.id,
+}))];
+}
+function moduleEnabled(settings, moduleId) {
+if (String(moduleId || '').startsWith('custom:')) {
+const c = customModulesOf(settings).find((x) => `custom:${x.id}` === moduleId);
+return Boolean(c) && c.enabled !== false;
+}
+return !settings || !settings.modules || settings.modules[moduleId] !== false;
+}
+function idPrefixOf(moduleId) {
+return ID_PREFIX[moduleId] || (String(moduleId || '').startsWith('custom:') ? 'U' : null);
+}
+function displayItemId(item) {
+if (item && String(item.mod || '').startsWith('custom:')) {
+const n = String(item.id || '').split(':').pop();
+return `U${n}`;
+}
+return item ? item.id : '';
 }
 
 const DEFAULT_SMALL_PROMPT = `你是「记忆册」的剧情记忆整理员，负责维护一份长期使用的剧情档案。
@@ -295,7 +351,7 @@ const DEFAULT_SMALL_PROMPT = `你是「记忆册」的剧情记忆整理员，�
 【未成年角色】涉及未成年角色时只记与剧情连续性有关的边界、拒绝、保护措施与实际后果，不记录、不美化暧昧或成人化描写；起哄、误传造成的后果按舆论隔离规则处理。
 
 ━━━━━━━━━━━━
-八、十一个剧情模块的增量整理
+八、十三个剧情模块的增量整理
 ━━━━━━━━━━━━
 
 只处理已开启的剧情模块；运行备注明确关闭的模块保持原状。「常驻认知」不在本任务维护范围内。
@@ -401,7 +457,7 @@ const DEFAULT_SMALL_PROMPT = `你是「记忆册」的剧情记忆整理员，�
 
 已有编号前缀：关系线 [R]、信息差 [I]、悬念 [S]、旧账 [D]、时间流水 [T]、物品 [W]、已兑现 [F]、其他重要 [O]、禁止事项 [X]。新增条目不自编编号；人物台账按规范姓名定位，关系线按两人姓名定位（甲↔乙与乙↔甲是同一行）。
 
-本任务只维护十一个剧情模块；「常驻认知」由独立任务维护，读取时仅作背景核对，不得增删或改动。装不进任何模块的重要内容记「其他重要」，不许因无类别丢弃；但无跨天/跨场景复用价值且能归入现有模块的不进 [O]。
+本任务只维护十三个剧情模块与提示词末尾列出的自定义模块；「常驻认知」由独立任务维护，读取时仅作背景核对，不得增删或改动。装不进任何模块的重要内容记「其他重要」，不许因无类别丢弃；但无跨天/跨场景复用价值且能归入现有模块的不进 [O]。
 
 无变化的模块只写标题加一行「无」。禁止输出格式示例、候选评分、判断理由、过程说明、自查清单或 Markdown 代码围栏。
 
@@ -688,7 +744,7 @@ const DEFAULT_BIG_PROMPT = `你是「记忆册」的剧情记忆总编，负责�
 1. 识别锁定行、死锚、已解除状态、已遗忘记录和已兑现事项；
 2. 从新剧情提取新增事实、状态变化、知情变化、承诺及履行情况；
 3. 与旧条目逐项对照，判定补充、取代、重复还是未决冲突；
-4. 更新十一个剧情模块，核对同一事实在各模块间表述一致；
+4. 更新十三个剧情模块与自定义模块，核对同一事实在各模块间表述一致；
 5. 状态层去重压缩、流水层只纠错补录不压缩改写；
 6. 按末尾格式规则输出完整册子。
 
@@ -817,7 +873,7 @@ const DEFAULT_BIG_PROMPT = `你是「记忆册」的剧情记忆总编，负责�
 外部舆论默认不入册，只有造成实际行动、工作、关系或资源后果时才记，并写清来源、传播范围、可信状态与当事人是否实际接触，栏内分隔用「·」；舆论不进人物态度、关系方向、旧账与常驻认知。身份认不准时保留原文称呼并标存疑，不硬合并同名或相似名人物。未发生、未到期或未公开确认事项标 [未到期]，只留悬念或期限字段，不进时间流水与当前状态。未成年角色只记边界、拒绝、保护与后果，不记暧昧或成人化描写。新出场人物默认不知情；部分知情与误知保留传话来源、实际说法与相信程度。
 
 ━━━━━━━━━━
-七、十一个剧情模块重编规则
+七、十三个剧情模块重编规则
 ━━━━━━━━━━
 
 【当前状态】（当前世界状态的核心快照）
@@ -1021,12 +1077,12 @@ const DEFAULT_RELATION_PROMPT = `你是「记忆册」的人物关系整理员�
 // (built-in or custom) so a custom prompt cannot lose them.
 const FORMAT_APPENDIX = `
 - 两层划分（根本规则）：流水记过程（过去时、只追加），状态层留结果现值（覆盖更新）；流水行不写现值结论，当前状态不写叙事过程。
-- 模块顺序：当前状态、常驻认知、人物台账、关系线、信息差、悬念簿、旧账、时间流水、物品清单、已兑现、其他重要、禁止事项。模块标题固定用「时间流水」，「时间线」只是代码认的同义旧名、输出不要用。世界书拆条：常驻蓝灯只放当前世界状态核心快照（当前状态与要紧现值＋信息差＋禁止事项），关系每对一条绿灯甲↔乙持续改同条，时间流水按日期段分条全绿灯、大审计切段封存，其余状态模块绿灯按需触发。小提炼与大总结对常驻认知只读不写（独立整理维护，模块顺序里出现只为拼装定位，不得增删改写或改动印证计数）；关系线编号[R]、已兑现编号[F]、其他重要编号[O]、禁止事项编号[X]。装不进任何模块的重要内容记「其他重要」，不许因无类别丢弃。
+- 模块顺序：当前状态、常驻认知、人物台账、关系线、成长线、感情线、信息差、悬念簿、旧账、时间流水、物品清单、已兑现、其他重要、禁止事项。模块标题固定用「时间流水」，「时间线」只是代码认的同义旧名、输出不要用。世界书拆条：常驻蓝灯只放当前世界状态核心快照（当前状态与要紧现值＋信息差＋禁止事项），关系每对一条绿灯甲↔乙持续改同条，时间流水按日期段分条全绿灯、大审计切段封存，其余状态模块绿灯按需触发。小提炼与大总结对常驻认知只读不写（独立整理维护，模块顺序里出现只为拼装定位，不得增删改写或改动印证计数）；关系线编号[R]、成长线编号[G]、感情线编号[Y]、自定义模块编号[U]（只在该自定义标题段内有效）、已兑现编号[F]、其他重要编号[O]、禁止事项编号[X]。装不进任何模块的重要内容记「其他重要」，不许因无类别丢弃。
 
 ---
 
 ### 格式硬规则（代码解析依赖，不可省略）
-- 模块标题一律用「## 模块名」。小提炼每行行首写操作符：+ 新增、~ 更新、> 移入已兑现、- 删除。新增行不得自创编号，由代码自动分配 [R编号]/[I编号]/[S编号]/[D编号]/[T编号]/[W编号]/[F编号]/[O编号]/[X编号]；~ > - 必须带已有编号（如 ~ [S3] ...），人物台账按姓名整行更新，关系线可按 [R编号] 或两人姓名整行更新。
+- 模块标题一律用「## 模块名」。小提炼每行行首写操作符：+ 新增、~ 更新、> 移入已兑现、- 删除。新增行不得自创编号，由代码自动分配 [R编号]/[G编号]/[Y编号]/[U编号]/[I编号]/[S编号]/[D编号]/[T编号]/[W编号]/[F编号]/[O编号]/[X编号]；~ > - 必须带已有编号（如 ~ [S3] ...），人物台账按姓名整行更新，关系线可按 [R编号] 或两人姓名整行更新。
 - 带📌的行是用户确认过的事实，禁止对其使用 ~ > - 。若新剧情与之矛盾，另起一行写：! ID｜新说法｜第几楼（ID 如 I3 或人物姓名）。
 - 增量更新写 = 沿用时：只改变动的栏，未变栏写 =，但竖线数量与栏位顺序必须与整行一致，不许因写 = 少一栏或丢一根竖线。
 - 物品五栏：名称｜持有者｜位置｜状态｜关联。使用 ~ 更新时，未变的栏写 = 表示沿用旧值。关联栏引用死锚只写「锚:A编号」；新死锚写 [锚: 内容 | 位置或状态 | 原话:"原句"]，由代码编号。
@@ -1042,7 +1098,10 @@ const FORMAT_APPENDIX = `
 - 其他重要每行：类别/主题｜重要内容（主体/时间/条件/影响）｜触:词1|词2，带 [O编号]；触发词选具体名词供绿灯触发。无跨天/跨场景复用价值且能归入现有模块的不进 [O]。
 - 大总结输出末尾另起一行写固定结束标记「【册子结束】」，缺标记视为截断不落盘。
 - 无变化的模块只输出「## 模块名」加一行「无」，不要省略标题。
-- 模块计数：十一个增量模块（当前状态、人物台账、关系线、信息差、悬念簿、旧账、时间流水、物品清单、已兑现、其他重要、禁止事项）+ 常驻认知独立维护。常驻认知三模式：小总结不改不输出；大总结第一阶段不改、只识别候选；大总结后由代码单独调用认知提示词按人重编。
+- 成长线每人一行：人名｜原反应→现做法｜促成事件与日期｜代价｜当前步骤（刺痛、抵抗、动摇、试探、反复、沉淀），带 [G编号]；行为、选择或说话方式出现可见变化才推进步骤，单纯情绪记当前状态，复发记诱因与收场并保留已有进展。
+- 感情线每一对一行：甲与乙｜阶段（0不相识、1认识、2熟起来、3在意、4暧昧、5摊牌、6确认关系）｜依据事件｜甲的付出与态度｜乙的付出与态度｜未解误会或约定｜下一步所缺条件，带 [Y编号]；单方好感只记在发出方名下，普通帮忙按帮忙记，每次最多变动一级，升降都写依据。
+- 自定义模块：提示词末尾若列出自定义标题，逐个输出「## 标题」段，每行一个条目带 [U编号]，按该标题的提炼要求记；无变化输出该标题加一行「无」。没有列出自定义标题时不要自创段落。
+- 模块计数：十三个增量模块（当前状态、人物台账、关系线、成长线、感情线、信息差、悬念簿、旧账、时间流水、物品清单、已兑现、其他重要、禁止事项）+ 常驻认知独立维护 + 用户自定义模块（有才输出）。常驻认知三模式：小总结不改不输出；大总结第一阶段不改、只识别候选；大总结后由代码单独调用认知提示词按人重编。
 - 原文保留保护：未提炼的故事日原文全是保留区，已提炼也不提前隐藏，滚出保留区才隐藏；未提炼、提炼失败或日期未确认的楼层不藏；隐藏只是不发给模型、可回查，不等于不存在或已遗忘。
 - 封存占位事务：占位不是删除，代码回填段内条目成功才提交整本、回填失败不落盘；同段不重复拼、编号不重分配；小总结不写段标题、更不误写封存段。
 - 流水纠错补录是有限例外：只改事实错误或补当时细节，不改变原事件性质、不改写成新结论。
@@ -1069,7 +1128,8 @@ keepRecentRounds: 100, // fallback retention when no extraction marks yet
 keepExtractions: 3, // retain原文 covered by last N small extractions (Chi 2026-12-27)
 hideExtracted: false, // hide folded floors from generation (is_system)
 wordBudget: '1600–2200字',
-customExtractNote: '', // Chi 自定义提炼要求, injected into small/big prompts // 记厚档: per batch (two completed story days)
+customExtractNote: '', // legacy single custom note, migrated to customModules
+customModules: [], // 0.7.1 [{id,title,note,enabled}] user-defined modules
 cognitionCapacity: 10,
 replayEnabled: true,
 embeddingUrl: '', // 似的小饭锅等 OpenAI 兼容 /v1 地址，用户填
@@ -1089,7 +1149,7 @@ relationPromptEnabled: false, // extra API call per extraction; off by default (
 prompt: '', // legacy v0.1 single prompt, kept only for migration
 enabledChats: [], // 0.5.2: chat keys Chi picked in the chat list (global)
 disabledChats: [], // 0.5.2: chat keys explicitly unpicked; wins on open
-modules: { status: true, cognition: true, people: true, relations: true, infogap: true, suspense: true, debts: true, timeline: true, items: true, resolved: true, other: true, forbidden: true},
+modules: { status: true, cognition: true, people: true, relations: true, growth: true, romance: true, infogap: true, suspense: true, debts: true, timeline: true, items: true, resolved: true, other: true, forbidden: true},
 });
 
 let settingsCache = null;
@@ -1226,6 +1286,7 @@ merged.bigRoundFallback = clampInt(merged.bigRoundFallback, 24, 200, 60);
 for (const key of ['subApiUrl', 'subApiKey', 'subApiModel', 'promptSmall', 'promptBig', 'promptCognition', 'promptRelation', 'prompt', 'wordBudget', 'customExtractNote', 'embeddingUrl', 'embeddingKey', 'embeddingModel', 'embeddingFallbackUrl', 'embeddingFallbackKey', 'embeddingFallbackModel']) {
 if (typeof merged[key]!== 'string') merged[key] = '';
 }
+merged.customModules = normalizeCustomModules(merged.customModules, merged.customExtractNote);
 if (!merged.wordBudget.trim()) merged.wordBudget = defaultSettings.wordBudget;
 for (const key of ['enabledChats', 'disabledChats']) {
 merged[key] = Array.isArray(merged[key])
@@ -2483,13 +2544,13 @@ function renderItemLine(item) {
 // 📌 marks locked lines in every rendering (editor, prompt, injection).
 const pin = item.lock? '📌': '';
 if (item.mod === 'people' || item.mod === 'cognition') return `${pin}${item.text}`;
-return `${pin}[${item.id}] ${item.text}`;
+return `${pin}[${displayItemId(item)}] ${item.text}`;
 }
 
 function assembleBookText(book, settings) {
 const parts = [];
-for (const m of MODULES) {
-if (settings && settings.modules &&!settings.modules[m.id]) continue;
+for (const m of allModules(settings)) {
+if (!moduleEnabled(settings, m.id)) continue;
 let body = '';
 if (m.id === 'status') {
 body = String(book.status || '').trim();
@@ -2517,9 +2578,11 @@ if (String(book.status || '').trim()) return true;
 return Object.keys(book.items || {}).length > 0;
 }
 
-function splitModuleSections(text) {
-const labels = MODULES.flatMap((m) => [m.label,...(m.aliases || [])]);
-const pattern = new RegExp(`^##\\s*(${labels.join('|')})(?:（截至第\\s*\\d+\\s*楼）)?\\s*$`, 'gm');
+function splitModuleSections(text, settings = null) {
+const mods = allModules(settings);
+const labels = mods.flatMap((m) => [m.label,...(m.aliases || [])]);
+const esc = (x) => String(x).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const pattern = new RegExp(`^##\\s*(${labels.map(esc).join('|')})(?:（截至第\\s*\\d+\\s*楼）)?\\s*$`, 'gm');
 const hits = [];
 let match;
 while ((match = pattern.exec(text))!== null) {
@@ -2529,7 +2592,7 @@ if (!hits.length) return null;
 const sections = {};
 for (let i = 0; i < hits.length; i++) {
 const end = i + 1 < hits.length? hits[i + 1].start: text.length;
-const mod = MODULES.find((m) => m.label === hits[i].label || (m.aliases || []).includes(hits[i].label));
+const mod = mods.find((m) => m.label === hits[i].label || (m.aliases || []).includes(hits[i].label));
 if (mod) sections[mod.id] = text.slice(hits[i].bodyStart, end);
 }
 return sections;
@@ -2544,7 +2607,7 @@ function parseBookText(text, previous, options = 1) {
 const opts = typeof options === 'number'? { minHits: options}: (options || {});
 const minHits = opts.minHits || 1;
 const settings = opts.settings || null;
-const sections = splitModuleSections(String(text || ''));
+const sections = splitModuleSections(String(text || ''), settings);
 if (!sections || Object.keys(sections).length < minHits) return null;
 let book = cloneData(previous);
 if (book.modules && typeof book.modules === 'object') {
@@ -2557,7 +2620,7 @@ const floor = book.cursor || 0;
 const awayLines = [];
 
 for (const [moduleId, body] of Object.entries(sections)) {
-if (settings && settings.modules &&!settings.modules[moduleId]) continue;
+if (!moduleEnabled(settings, moduleId)) continue;
 const rawLines = moduleLines(body);
 if (moduleId === 'status') {
 const kept = [];
@@ -2630,7 +2693,7 @@ book.seq.R = Math.max(book.seq.R || 0, Number(id.slice(1)) || 0);
 }
 continue;
 }
-const prefix = ID_PREFIX[moduleId];
+const prefix = idPrefixOf(moduleId);
 if (moduleId === 'cognition') {
 for (const raw of rawLines) {
 const pin = raw.startsWith('📌');
@@ -2650,8 +2713,10 @@ const stripped = rawLines.map((raw) => ({
 pin: raw.startsWith('📌'),
 line: raw.replace(/^📌/, '').trim(),
 }));
-const withIds = ensureLineIds(stripped.map((s) => s.line), prefix, book.seq[prefix] || 0);
-withIds.forEach(({ id, text: lineText}, i) => {
+const seqKey = String(moduleId).startsWith('custom:') ? `U:${moduleId.slice(7)}` : prefix;
+const withIds = ensureLineIds(stripped.map((s) => s.line), prefix, book.seq[seqKey] || 0);
+withIds.forEach(({ id: rawId, text: lineText}, i) => {
+const id = String(moduleId).startsWith('custom:') ? `U:${moduleId.slice(7)}:${rawId.slice(1)}` : rawId;
 const old = oldById[id];
 const item = {
 ...(old? cloneData(old): { born: floor}),
@@ -2665,7 +2730,7 @@ else delete item.lock;
 if (moduleId === 'items' && old) recordItemHist(item, old, floor);
 if (moduleId === 'suspense') refreshTrig(item);
 book.items[id] = item;
-book.seq[prefix] = Math.max(book.seq[prefix] || 0, Number(id.slice(1)));
+book.seq[seqKey] = Math.max(book.seq[seqKey] || 0, Number(String(id).match(/(\d+)$/)?.[1]) || 0);
 });
 }
 book.status = registerAnchors(book, book.status);
@@ -3039,6 +3104,14 @@ kind = '+'; // addressed by pair, not yet in book: create it
 }
 }
 if (op.mod === 'relations' && kind === '>') continue; // relations never archive to resolved
+if ((op.mod === 'growth' || op.mod === 'romance') && (kind === '+' || kind === '~')) {
+const keyOf = (t) => String(t || '').split(/[｜|]/)[0].trim().replace(/\s+/g, '');
+const existing = (targetId && book.items[targetId] && book.items[targetId].mod === op.mod)
+? book.items[targetId]
+: itemsOfModule(book, op.mod).find((it) => keyOf(it.text) === keyOf(opText) && keyOf(opText));
+if (existing) { targetId = existing.id; kind = '~'; }
+else if (kind === '~' && !targetId) kind = '+';
+}
 // Same-name item '+' becomes an update instead of a duplicate.
 if (op.mod === 'items' && kind === '+') {
 const name = itemColumns(op.text)[0];
@@ -3063,6 +3136,10 @@ if (itemsOfModule(book, op.mod).some((it) => it.text === text)) continue;
 let id;
 if (op.mod === 'people') {
 id = targetId;
+} else if (String(op.mod).startsWith('custom:')) {
+const seqKey = `U:${op.mod.slice(7)}`;
+book.seq[seqKey] = (book.seq[seqKey] || 0) + 1;
+id = `U:${op.mod.slice(7)}:${book.seq[seqKey]}`;
 } else {
 const prefix = ID_PREFIX[op.mod];
 if (!prefix) continue;
@@ -3265,7 +3342,7 @@ ensureBookShape(book);
 migrateModulesToItems(book);
 }
 ensureBookShape(book);
-const sections = splitModuleSections(String(text || ''));
+const sections = splitModuleSections(String(text || ''), settings);
 if (!sections) return null;
 
 // First pass: translate sections into ops without mutating the book.
@@ -3276,7 +3353,7 @@ let statusOp = null;
 
 for (const [moduleId, body] of Object.entries(sections)) {
 if (moduleId === 'cognition') continue; // doorplate layer: independent task
-if (settings && settings.modules &&!settings.modules[moduleId]) continue;
+if (!moduleEnabled(settings, moduleId)) continue;
 const rawLines = String(body).split('\n');
 if (rawLines.some((l) => l.trim() === '无')) sawNoChange = true;
 
@@ -3351,7 +3428,7 @@ ops.push({ kind: '+', mod: 'relations', text: parsed.body});
 }
 continue;
 }
-const prefix = ID_PREFIX[moduleId];
+const prefix = idPrefixOf(moduleId);
 if (!prefix) continue;
 if (parsed.op === '+') {
 ops.push({ kind: '+', mod: moduleId, text: stripIdPrefix(parsed.body, prefix)});
@@ -3360,11 +3437,14 @@ continue;
 // ~ > - : addressed by [ID]; forbidden also accepts the legacy
 // "- 角色名：解除对[I3]的禁止" form, timeline/resolved exact text.
 const idNum = lineIdOf(parsed.body, prefix);
-if (idNum!== null && book.items[`${prefix}${idNum}`]) {
+const targetId = String(moduleId).startsWith('custom:')
+? (idNum !== null ? `U:${moduleId.slice(7)}:${idNum}` : null)
+: (idNum !== null ? `${prefix}${idNum}` : null);
+if (targetId && book.items[targetId]) {
 ops.push({
 kind: parsed.op,
 mod: moduleId,
-id: `${prefix}${idNum}`,
+id: targetId,
 text: stripIdPrefix(parsed.body, prefix),
 });
 continue;
@@ -3469,7 +3549,7 @@ const pin = Boolean(clean._pin);
 delete clean._pin;
 const old = book.items[id];
 const sectionPresent = present.has(clean.mod)
-&&!(settings && settings.modules &&!settings.modules[clean.mod]);
+&& moduleEnabled(settings, clean.mod);
 if (!old) {
 clean.lock = pin? 'pin': 'hand';
 } else if (!sectionPresent) {
@@ -3492,7 +3572,7 @@ nextItems[id] = clean;
 for (const item of Object.values(book.items)) {
 if (nextItems[item.id]) continue;
 const sectionPresent = present.has(item.mod)
-&&!(settings && settings.modules &&!settings.modules[item.mod]);
+&& moduleEnabled(settings, item.mod);
 if (sectionPresent) {
 if (!book.dead.includes(item.id)) book.dead.push(item.id);
 addForgotten(book, item, book.cursor || 0);
@@ -3607,8 +3687,8 @@ return interceptorSeen && assembleBookText(book, settings).length > LAYERED_MIN_
 // forgetting those is worse than the tokens).
 function assembleSpineText(book, settings) {
 const parts = [];
-for (const m of MODULES) {
-if (settings && settings.modules &&!settings.modules[m.id]) continue;
+for (const m of allModules(settings)) {
+if (!moduleEnabled(settings, m.id)) continue;
 if (m.id === 'status') {
 parts.push(`## 当前状态（截至第 ${book.cursor || 0} 楼）\n${String(book.status || '').trim() || '无'}`);
 continue;
@@ -4145,8 +4225,8 @@ return { text: picked.map((p) => p.line).join('\n\n'), count: picked.length };
 // shown even though cognition fixes are out of scope).
 function assembleDraftText(book, settings) {
 const parts = [];
-for (const m of MODULES) {
-if (settings && settings.modules && !settings.modules[m.id]) continue;
+for (const m of allModules(settings)) {
+if (!moduleEnabled(settings, m.id)) continue;
 if (m.id === 'status') {
 parts.push(`## 当前状态\n${String(book.status || '').trim() || '无'}`);
 continue;
@@ -4154,7 +4234,7 @@ continue;
 const body = itemsOfModule(book, m.id).map((it) => {
 const pin = it.lock ? '📌' : '';
 if (it.mod === 'people') return `${pin}${it.text}`;
-return `${pin}[${it.id}] ${it.text}`;
+return `${pin}[${displayItemId(it)}] ${it.text}`;
 }).join('\n');
 const header = tableHeaderLine(m.id);
 parts.push(`## ${m.label}\n${header ? `${header}\n` : ''}${body || '无'}`);
@@ -4171,7 +4251,7 @@ for (const it of Object.values(beforeBook.items || {})) {
 if (it.mod === 'cognition' || it.lock) continue;
 if (draftBook.items && draftBook.items[it.id]) continue;
 const mod = MODULES.find((m) => m.id === it.mod);
-lines.push(`- [${mod ? mod.label : it.mod}] ${it.mod === 'people' ? it.text : `[${it.id}] ${it.text}`}`);
+lines.push(`- [${mod ? mod.label : it.mod}] ${it.mod === 'people' ? it.text : `[${displayItemId(it)}] ${it.text}`}`);
 if (lines.length >= 80) { lines.push('- （清单过长已截断，其余消失行靠原文证据核对）'); break; }
 }
 return lines.length ? lines.join('\n') : '（无消失旧行）';
@@ -4284,7 +4364,7 @@ function assembleCardFixBookText(book, settings) {
 const keep = { status: true, people: true, relations: true, suspense: true, debts: true, timeline: true };
 const modules = {};
 for (const m of MODULES) modules[m.id] = Boolean(keep[m.id]);
-return assembleBookText(book, { ...(settings || {}), modules });
+return assembleBookText(book, { ...(settings || {}), modules, customModules: [], customExtractNote: '' });
 }
 
 // Standalone third call (Chi: 多一次也可以,别影响大总结注意力): input is
@@ -4850,8 +4930,8 @@ out.push(person.name, ...person.alias);
 }
 return out;
 }
-function moduleEntryText(book, moduleId) {
-const mod = MODULES.find((m) => m.id === moduleId);
+function moduleEntryText(book, moduleId, settings = null) {
+const mod = allModules(settings).find((m) => m.id === moduleId);
 const body = itemsOfModule(book, moduleId).map(renderItemLine).join('\n');
 const header = tableHeaderLine(moduleId);
 return `## ${mod ? mod.label : moduleId}\n${header ? `${header}\n` : ''}${body || '无'}`;
@@ -5091,6 +5171,8 @@ return trig ? trig.split('|').map((g) => g.trim()).filter(Boolean) : [];
 debts: () => namesInText(book, itemsOfModule(book, 'debts').map((it) => it.text).join('\n')),
 items: () => itemsOfModule(book, 'items').map((it) => itemColumns(it.text)[0]),
 resolved: () => namesInText(book, itemsOfModule(book, 'resolved').map((it) => it.text).join('\n')),
+growth: () => namesInText(book, itemsOfModule(book, 'growth').map((it) => it.text).join('\n')),
+romance: () => namesInText(book, itemsOfModule(book, 'romance').map((it) => it.text).join('\n')),
 other: () => {
 const trig = itemsOfModule(book, 'other').flatMap((it) => {
 const m = it.text.match(/触[:：]\s*([^｜|]+(?:\|[^｜|]+)*)/);
@@ -5113,7 +5195,7 @@ order: cast.includes(person.name) ? -488 : -455, sticky: 2,
 });
 }
 }
-for (const moduleId of ['suspense', 'debts', 'items', 'resolved', 'other']) {
+for (const moduleId of ['growth', 'romance', 'suspense', 'debts', 'items', 'resolved', 'other']) {
 if (!on(moduleId) || !itemsOfModule(book, moduleId).length) continue;
 const mod = MODULES.find((m) => m.id === moduleId);
 const keys = moduleKeys[moduleId]();
@@ -5129,8 +5211,20 @@ if (parts.length) key.push(`/${parts.map((x) => `(?=.*${escapeRegex(x)})`).join(
 key.push(...regexKey(plain));
 entries.push({
 comment: `${ENTRY_PREFIX}模块·${mod.label}（插件自动维护，请勿手动修改）`,
-content: moduleEntryText(book, moduleId),
-constant: key.length === 0, key, order: -450, sticky: 2,
+content: moduleEntryText(book, moduleId, settings),
+constant: false, key: key.length ? key : regexKey([mod.label]), order: -450, sticky: 2,
+});
+}
+// Custom modules: one green entry each, only when defined (no placeholder).
+for (const c of customModulesOf(settings)) {
+const moduleId = `custom:${c.id}`;
+if (!moduleEnabled(settings, moduleId) || !itemsOfModule(book, moduleId).length) continue;
+const names = namesInText(book, itemsOfModule(book, moduleId).map((it) => it.text).join('\n'));
+const key = regexKey([c.title, ...names]);
+entries.push({
+comment: `${ENTRY_PREFIX}自定义·${c.title}（插件自动维护，请勿手动修改）`,
+content: moduleEntryText(book, moduleId, settings),
+constant: false, key: key.length ? key : regexKey([c.title]), order: -449, sticky: 2,
 });
 }
 return entries;
@@ -5715,13 +5809,14 @@ const filled = template
 .replaceAll('{{periodRange}}', periodRange || '（无可靠故事日期，按本批原文范围）');
 // Authoritative date block rides even when a custom prompt has no
 // placeholder for it; parser-critical format rules stay last.
-const customNote = String(settings.customExtractNote || '').trim();
+const customMods = customModulesOf(settings).filter((c) => c.enabled !== false);
 // 0.6.9: growth + romance stage tracking built into extraction (Chi order 2026-12-27)
-const GROWTH_EXTRACT_NOTE = '在剧情流水、当前状态、关系线、人物台账、信息差之外，持续维护成长线与感情线，只依据正文中实际发生、能指出场景的言行，用平实短句记事实，推测单独标注。成长线按人记：“人名｜原反应→现做法｜促成事件与日期｜代价｜当前步骤（刺痛、抵抗、动摇、试探、反复、沉淀）”；行为、选择或说话方式出现可见变化才推进步骤，单纯情绪记入当前状态，复发时记诱因与收场并保留已有进展。感情线按每一对记：“甲与乙｜阶段（0不相识、1认识、2熟起来、3在意、4暧昧、5摊牌、6确认关系）｜依据事件｜甲的付出与态度｜乙的付出与态度｜未解误会或约定｜下一步所缺条件”；单方好感只记在发出方名下，普通帮忙按帮忙记，每次最多变动一级，升降都写依据。转折点单独长期保留，如初识、首次私联、求助或坦白、拒绝、争吵与和解、越过原有分寸、确认或破裂、事业重大得失、秘密泄露，写清时间、地点、在场者、经过与后果。信息差记为“事情｜谁知道及从何得知｜谁不知道｜谁误以为什么”，区分亲见与听说。新旧记录冲突时以新剧情为准，并留一句变化经过；压缩时优先保留转折点、未了之事、承诺、代价和知情范围，重复日常合并为一句趋势。';
+const GROWTH_EXTRACT_NOTE = '在剧情流水、当前状态、关系线、人物台账、信息差之外，在「## 成长线」与「## 感情线」两段分别维护，只依据正文中实际发生、能指出场景的言行，用平实短句记事实，推测单独标注。成长线按人记：“人名｜原反应→现做法｜促成事件与日期｜代价｜当前步骤（刺痛、抵抗、动摇、试探、反复、沉淀）”；行为、选择或说话方式出现可见变化才推进步骤，单纯情绪记入当前状态，复发时记诱因与收场并保留已有进展。感情线按每一对记：“甲与乙｜阶段（0不相识、1认识、2熟起来、3在意、4暧昧、5摊牌、6确认关系）｜依据事件｜甲的付出与态度｜乙的付出与态度｜未解误会或约定｜下一步所缺条件”；单方好感只记在发出方名下，普通帮忙按帮忙记，每次最多变动一级，升降都写依据。转折点单独长期保留，如初识、首次私联、求助或坦白、拒绝、争吵与和解、越过原有分寸、确认或破裂、事业重大得失、秘密泄露，写清时间、地点、在场者、经过与后果。信息差记为“事情｜谁知道及从何得知｜谁不知道｜谁误以为什么”，区分亲见与听说。新旧记录冲突时以新剧情为准，并留一句变化经过；压缩时优先保留转折点、未了之事、承诺、代价和知情范围，重复日常合并为一句趋势。';
 const withGrowth = (mode === 'small' || mode === 'big' || mode === 'relation')
 ? `${filled}\n\n## 成长线与感情阶段提炼（内置要求）\n${GROWTH_EXTRACT_NOTE}` : filled;
-const withCustom = customNote && (mode === 'small' || mode === 'big')
-? `${withGrowth}\n\n## 用户自定义提炼要求（优先遵守，不与格式规则冲突时照此增删内容）\n${customNote}` : withGrowth;
+const customBlock = customMods.length && (mode === 'small' || mode === 'big')
+? `\n\n## 自定义模块（逐个输出对应标题段）\n${customMods.map((c) => `- ## ${c.title}：${c.note || '按标题记录值得长期保留的内容，每行一条带 [U编号]'}`).join('\n')}` : '';
+const withCustom = withGrowth + customBlock;
 const withDate = dateContext && !withCustom.includes(dateContext)
 ? `${withCustom}\n\n${dateContext}` : withCustom;
 return mode === 'cognition'? withDate: withDate + FORMAT_APPENDIX + (mode === 'big' ? cardContext : '');
@@ -6250,6 +6345,8 @@ status: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
 cognition: '<path d="M6 3h12v18l-6-4-6 4z"/>',
 people: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-5 4-7 8-7s7 2 8 7"/>',
 relations: '<circle cx="8" cy="8" r="3.5"/><circle cx="16" cy="16" r="3.5"/><path d="M10.5 10.5l3 3"/>',
+growth: '<path d="M4 20V10M10 20V4M16 20v-8M22 20H2"/>',
+romance: '<path d="M12 20s-7-4.5-9-9a5 5 0 0 1 9-3 5 5 0 0 1 9 3c-2 4.5-9 9-9 9z"/>',
 infogap: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
 suspense: '<circle cx="11" cy="11" r="7"/><path d="M16 16l5 5"/>',
 debts: '<path d="M4 8h14l-4-4M20 16H6l4 4"/>',
@@ -6272,16 +6369,22 @@ function renderFeed(text) {
 const feed = panelEl('cm_feed');
 const chips = panelEl('cm_chips');
 if (!feed || !chips) return;
-const sections = splitModuleSections(String(text || '')) || {};
-const shown = MODULES.filter((m) => { const body = (sections[m.id] || '').trim(); return body && body !== '无' && !/^[^\n]*\n无$/.test(body); });
+const settings = getSettings();
+const sections = splitModuleSections(String(text || ''), settings) || {};
+const shown = allModules(settings).filter((m) => {
+if (m.custom) return moduleEnabled(settings, m.id);
+const body = (sections[m.id] || '').trim();
+return body && body !== '无' && !/^[^\n]*\n无$/.test(body);
+});
 if (feedFilter !== 'all' && !shown.some((m) => m.id === feedFilter)) feedFilter = 'all';
-chips.innerHTML = shown.length ? [{ id: 'all', label: '全部' }, ...shown].map((m) => `<button type="button" data-cm-chip="${m.id}" aria-pressed="${m.id === feedFilter}">${m.label}</button>`).join('') : '';
+chips.innerHTML = shown.length ? [{ id: 'all', label: '全部' }, ...shown].map((m) => `<button type="button" data-cm-chip="${m.id}" aria-pressed="${m.id === feedFilter}">${escapeHtml(m.label)}</button>`).join('') : '';
 if (!shown.length) { feed.innerHTML = '<div class="cm-empty">这一局还没有记忆内容。</div>'; return; }
 feed.innerHTML = shown.filter((m) => feedFilter === 'all' || m.id === feedFilter).map((m) => {
-const body = escapeHtml(sections[m.id].trim().replace(/^表头[：:].*\n?/gm, '')).replaceAll('📌', cmIcon('pin'));
+const rawBody = (sections[m.id] || '').trim().replace(/^表头[：:].*\n?/gm, '');
+const body = escapeHtml(rawBody && rawBody !== '无' ? rawBody : '暂无内容，提炼后会出现在这里。').replaceAll('📌', cmIcon('pin'));
 return `<div class="cm-post" data-cm-mod="${m.id}">
-<div class="cm-rail"><div class="cm-avatar">${cmIcon(m.id)}</div></div>
-<div class="cm-post-main"><b>${m.label}</b>
+<div class="cm-rail"><div class="cm-avatar">${cmIcon(m.custom ? 'other' : m.id)}</div></div>
+<div class="cm-post-main"><b>${escapeHtml(m.label)}</b>
 <div class="cm-post-body">${body}</div>
 <div class="cm-post-actions"><button type="button" data-cm-expand>展开</button><button type="button" data-cm-edit>${cmIcon('edit')}编辑</button></div>
 </div></div>`;
@@ -6416,6 +6519,10 @@ return `
 <div id="cm_chat_list_hint" class="cm-hint">点「拉取聊天列表」列出全部聊天，勾选哪局哪局用记忆；当前聊天会标明。勾了还没打开的聊天，下次打开它时生效。</div>
 <div id="cm_chat_list" class="cm-chat-list"></div>
 </details>
+<div class="cm-section">自定义模块</div>
+<div class="cm-hint">自己加标题和提炼要求，每条单独成册、单独进世界书；没加就不在册子页显示。</div>
+<div id="cm_custom_modules"></div>
+<div class="cm-buttons"><button type="button" id="cm_custom_add" class="menu_button">加一个自定义模块</button></div>
 <details class="cm-help">
 <summary>详细说明</summary>
 <div class="cm-hint"><p><b>启用记忆册</b><br>启用记忆册（关闭后停止提炼，注入条目停用）</p><p><b>当前聊天使用</b><br>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</p><p><b>显示悬浮球</b><br>显示悬浮球（默认开：聊天页小球可拖动，点开记忆册全屏面板，不用进扩展里找；关掉只留扩展入口）</p><p><b>隐藏已提炼楼层</b><br>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</p><p><b>日历联动</b><br>日历联动（读剧情日历/构画的故事日期，按完整日子总结；没装日历自动退回按轮）</p><p>小总结：每 N 个故事日（总结已过完的日子，如 1、2 号过完，3 号一开始总结 1–2 号）</p><p>大总结：每 N 个故事日（约一个月，完整日子）</p><p>无日历时小提炼间隔（轮，3-30）</p><p>无日历时大总结：每 N 次小提炼</p><div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div></div>
@@ -6454,10 +6561,6 @@ return `
 <div class="cm-row">
 <label for="cm_word_budget">小提炼新增字数目标（默认 1600–2200字，记厚档）</label>
 <input id="cm_word_budget" type="text" class="text_pole" autocomplete="off" />
-</div>
-<div class="cm-row">
-<label for="cm_custom_extract">自定义提炼要求（写给小提炼/大总结，如多记什么、少记什么）</label>
-<textarea id="cm_custom_extract" class="text_pole" rows="4" placeholder="例：多记粉圈舆论和热搜变化；少记吃饭穿衣；人物台账多写当前处境"></textarea>
 </div>
 <div class="cm-row">
 <label for="cm_cognition_capacity">常驻认知容量（8-12）</label>
@@ -6528,6 +6631,18 @@ const panel = document.getElementById(PANEL_ID);
 return panel? panel.querySelector(`#${id}`): null;
 }
 
+function renderCustomModuleEditors() {
+const wrap = panelEl('cm_custom_modules');
+if (!wrap) return;
+const list = customModulesOf(getSettings());
+wrap.innerHTML = list.map((c) => `
+<div class="cm-custom-mod" data-cm-custom="${escapeHtml(c.id)}">
+<label class="cm-field"><span>标题</span><input type="text" class="text_pole" data-cm-custom-title value="${escapeHtml(c.title)}" placeholder="如：粉圈舆论" /></label>
+<label class="cm-field"><span>提炼要求</span><textarea class="text_pole" rows="3" data-cm-custom-note placeholder="如：多记热搜和粉圈变化，少记吃饭穿衣">${escapeHtml(c.note)}</textarea></label>
+<label class="checkbox_label"><input type="checkbox" data-cm-custom-enabled ${c.enabled !== false ? 'checked' : ''} /><span>启用这个模块</span></label>
+<div class="cm-buttons"><button type="button" class="menu_button" data-cm-custom-delete>删掉这个模块</button></div>
+</div>`).join('');
+}
 function syncPanelFromSettings() {
 const panel = document.getElementById(PANEL_ID);
 if (!panel) return;
@@ -6556,7 +6671,7 @@ set('cm_sub_url', 'value', settings.subApiUrl);
 set('cm_sub_key', 'value', settings.subApiKey);
 set('cm_sub_model', 'value', settings.subApiModel);
 set('cm_word_budget', 'value', settings.wordBudget);
-set('cm_custom_extract', 'value', settings.customExtractNote || '');
+renderCustomModuleEditors();
 set('cm_prompt_small', 'value', settings.promptSmall);
 set('cm_prompt_big', 'value', settings.promptBig);
 set('cm_prompt_cognition', 'value', settings.promptCognition || '');
@@ -7026,7 +7141,50 @@ refreshPanelStatus();
 on('cm_sub_url', 'change', (e) => updateSetting('subApiUrl', e.target.value.trim()));
 on('cm_sub_key', 'change', (e) => updateSetting('subApiKey', e.target.value.trim()));
 on('cm_sub_model', 'change', (e) => updateSetting('subApiModel', e.target.value.trim()));
-on('cm_custom_extract', 'change', (e) => { updateSetting('customExtractNote', e.target.value.trim()); syncPanelFromSettings();});
+on('cm_custom_add', 'click', () => {
+const settings = getSettings();
+const list = customModulesOf(settings);
+list.push({ id: `c${Date.now().toString(36)}`, title: `自定义模块${list.length + 1}`, note: '', enabled: true });
+settings.customModules = normalizeCustomModules(list);
+settings.customExtractNote = '';
+saveSettings(); syncPanelFromSettings(); refreshBookEditor();
+});
+{
+const wrap = panel.querySelector('#cm_custom_modules');
+if (wrap) {
+wrap.addEventListener('change', async (e) => {
+const box = e.target.closest && e.target.closest('[data-cm-custom]');
+if (!box) return;
+const settings = getSettings();
+const list = customModulesOf(settings);
+const item = list.find((c) => c.id === box.getAttribute('data-cm-custom'));
+if (!item) return;
+if (e.target.hasAttribute('data-cm-custom-title')) item.title = e.target.value;
+if (e.target.hasAttribute('data-cm-custom-note')) item.note = e.target.value.trim();
+if (e.target.hasAttribute('data-cm-custom-enabled')) item.enabled = e.target.checked;
+settings.customModules = normalizeCustomModules(list);
+settings.customExtractNote = '';
+saveSettings(); syncPanelFromSettings(); refreshBookEditor();
+const context = getContextSafe();
+if (context && getChat(context).length) {
+try { await syncLorebookEntry(context, getBook(context), settings); } catch (err) { warn('custom module sync failed:', err); }
+}
+});
+wrap.addEventListener('click', async (e) => {
+const btn = e.target.closest && e.target.closest('[data-cm-custom-delete]');
+if (!btn) return;
+const box = btn.closest('[data-cm-custom]');
+const settings = getSettings();
+settings.customModules = customModulesOf(settings).filter((c) => c.id !== box.getAttribute('data-cm-custom'));
+settings.customExtractNote = '';
+saveSettings(); syncPanelFromSettings(); refreshBookEditor();
+const context = getContextSafe();
+if (context && getChat(context).length) {
+try { await syncLorebookEntry(context, getBook(context), settings); } catch (err) { warn('custom module delete sync failed:', err); }
+}
+});
+}
+}
 on('cm_word_budget', 'change', (e) => { updateSetting('wordBudget', e.target.value.trim() || defaultSettings.wordBudget); syncPanelFromSettings();});
 on('cm_prompt_small', 'change', (e) => updateSetting('promptSmall', e.target.value));
 on('cm_prompt_big', 'change', (e) => updateSetting('promptBig', e.target.value));

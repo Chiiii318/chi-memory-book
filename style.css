@@ -245,3 +245,7 @@
 #chi_memory_settings .cm-hero:not(.cm-open) .cm-status { max-height: 4.8em; overflow: hidden; }
 #chi_memory_settings .cm-more { min-height: 36px; padding: 0; background: none; border: 0; color: inherit; opacity: 0.6; font-size: 13px; cursor: pointer; }
 #chi_memory_overlay #chi_memory_settings .cm-buttons .menu_button { white-space: nowrap; justify-content: center; }
+
+/* 0.7.1 custom module editors */
+#chi_memory_settings .cm-custom-mod { border-top: 1px solid rgba(128,128,128,.35); padding: 10px 0; margin: 6px 0; }
+#chi_memory_overlay #chi_memory_settings .cm-custom-mod { border-top-color: rgba(0,0,0,.08); }
