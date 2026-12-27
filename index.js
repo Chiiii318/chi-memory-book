@@ -1043,7 +1043,7 @@ const FORMAT_APPENDIX = `
 - 大总结输出末尾另起一行写固定结束标记「【册子结束】」，缺标记视为截断不落盘。
 - 无变化的模块只输出「## 模块名」加一行「无」，不要省略标题。
 - 模块计数：十一个增量模块（当前状态、人物台账、关系线、信息差、悬念簿、旧账、时间流水、物品清单、已兑现、其他重要、禁止事项）+ 常驻认知独立维护。常驻认知三模式：小总结不改不输出；大总结第一阶段不改、只识别候选；大总结后由代码单独调用认知提示词按人重编。
-- 原文保留保护：最近 12 轮原文是保留区，已提炼也不提前隐藏，滚出保留区才隐藏；未提炼、提炼失败或日期未确认的楼层不藏；隐藏只是不发给模型、可回查，不等于不存在或已遗忘。
+- 原文保留保护：未提炼的故事日原文全是保留区，已提炼也不提前隐藏，滚出保留区才隐藏；未提炼、提炼失败或日期未确认的楼层不藏；隐藏只是不发给模型、可回查，不等于不存在或已遗忘。
 - 封存占位事务：占位不是删除，代码回填段内条目成功才提交整本、回填失败不落盘；同段不重复拼、编号不重分配；小总结不写段标题、更不误写封存段。
 - 流水纠错补录是有限例外：只改事实错误或补当时细节，不改变原事件性质、不改写成新结论。
 - 旧册子里每个模块标题下的「表头：...」行是列名说明，不是条目：不要输出表头行，不要把它当记忆更新或删除。`;
@@ -1065,7 +1065,7 @@ bigCardFixEnabled: true, // 0.6.3: after big summary, a separate third call inje
 cardWorldBooks: null, // null = auto (books containing 主卡 entries); array = Chi's explicit multi-select
 showFloatingBall: true, // 0.6.3: draggable ball opens the same panel fullscreen; off hides it
 cardTargetWorldBook: '', // where new cards land when the model does not name a book; '' = display only
-keepRecentRounds: 12, // retention/hiding window only; extraction overlaps it
+keepRecentRounds: 100, // retention/hiding window only; extraction overlaps it
 hideExtracted: false, // hide folded floors from generation (is_system)
 wordBudget: '1600–2200字', // 记厚档: per batch (two completed story days)
 cognitionCapacity: 10,
@@ -1216,7 +1216,8 @@ merged.settingsVersion = 6;
 merged.cognitionCapacity = clampInt(merged.cognitionCapacity, 8, 12, 10);
 merged.smallEveryRounds = clampInt(merged.smallEveryRounds, 3, 30, 6);
 merged.bigEverySmalls = clampInt(merged.bigEverySmalls, 2, 20, 4);
-merged.keepRecentRounds = clampInt(merged.keepRecentRounds, 0, 100, 12);
+if (merged.keepRecentRounds === 12) merged.keepRecentRounds = 100; // 按天总结后12轮保留会截断未提炼日 (Chi 2026-12-27)
+merged.keepRecentRounds = clampInt(merged.keepRecentRounds, 0, 500, 100);
 merged.smallEveryDays = clampInt(merged.smallEveryDays, 1, 14, 2);
 merged.bigEveryDays = clampInt(merged.bigEveryDays, 7, 90, 30);
 merged.bigRoundFallback = clampInt(merged.bigRoundFallback, 24, 200, 60);
@@ -1976,7 +1977,7 @@ return changes;
 // embedding cosine. No key / fetch failure -> keyword only.
 function replayCandidates(book, chat, settings) {
 const ownHidden = new Set((book.hiddenByUs || []).map((r) => r.fp));
-const keep = clampInt(settings && settings.keepRecentRounds, 0, 100, 12);
+const keep = clampInt(settings && settings.keepRecentRounds, 0, 500, 100);
 const end = Math.min(book.cursor || 0, Math.max(0, chat.length - keep * 2));
 const out = [];
 for (let i = 0; i < end; i++) {
@@ -3832,7 +3833,7 @@ return `${h1}.${h2}`;
 // of原文 remain retained throughout.
 function retentionBoundary(context, settings) {
 const chat = getChat(context);
-const keep = clampInt(settings && settings.keepRecentRounds, 0, 100, 12);
+const keep = clampInt(settings && settings.keepRecentRounds, 0, 500, 100);
 return Math.max(0, chat.length - keep * 2);
 }
 
@@ -6879,7 +6880,7 @@ try { await syncLorebookEntry(context, getBook(context), getSettings()); } catch
 on('cm_small_every', 'change', (e) => { updateSetting('smallEveryRounds', clampInt(e.target.value, 3, 30, 6)); syncPanelFromSettings();});
 on('cm_big_every', 'change', (e) => { updateSetting('bigEverySmalls', clampInt(e.target.value, 2, 20, 4)); syncPanelFromSettings();});
 on('cm_keep_recent', 'change', async (e) => {
-updateSetting('keepRecentRounds', clampInt(e.target.value, 0, 100, 12));
+updateSetting('keepRecentRounds', clampInt(e.target.value, 0, 500, 100));
 syncPanelFromSettings();
 const context = getContextSafe();
 if (context && getChat(context).length) {
