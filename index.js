@@ -1950,8 +1950,8 @@ function adjudicateStatus(text, currentTurn = null, expireTombstones = false) {
 const lines = moduleLines(text);
 const keyed = new Map(); const rest = [];
 for (const line of lines) {
-const m = line.match(/^(时间|地点|在场|进行中|当前|要紧现值)[:：]/);
-if (m) keyed.set(m[1], line); else rest.push(line);
+const m = line.match(/^[+＋\-•·\s]*(时间|地点|在场|正在进行|进行中|当前|要紧现值)[:：]/);
+if (m) keyed.set(m[1] === '正在进行' ? '进行中' : m[1], line); else rest.push(line);
 }
 const keptRest = rest.filter((line) => {
 if (!expireTombstones || currentTurn === null) return true;
