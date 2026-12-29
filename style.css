@@ -213,7 +213,7 @@
 #chi_memory_settings .cm-t small { display: block; font-weight: 400; opacity: 0.55; margin-top: 2px; }
 
 /* Threads-like fullscreen panel: white, hairlines, black pills. */
-#chi_memory_overlay { position: fixed; inset: 0; z-index: 3000; background: #fff; color: #000; display: flex; flex-direction: column; box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+#chi_memory_overlay { position: fixed; inset: 0; z-index: 9999; background: #fff; color: #000; display: flex; flex-direction: column; box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
 /* head sits below the tavern top bar / notch; close button keeps its 0.6.4 position */
 #chi_memory_overlay .cm-overlay-head { flex: none; height: 44px; margin-top: 64px; display: flex; align-items: center; justify-content: center; }
 #chi_memory_overlay .cm-overlay-head b { font-size: 17px; }

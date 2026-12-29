@@ -7385,7 +7385,7 @@ ball.style.top = `${snapped.y}px`;
 return snapped;
 }
 function openFullscreenPanel() {
-injectSettingsPanel();
+try { injectSettingsPanel(); } catch (e) { warn('inject panel failed:', e); }
 const panel = document.getElementById(PANEL_ID);
 if (!panel || document.getElementById(OVERLAY_ID)) return;
 if (!panelPlaceholder) {
@@ -7461,8 +7461,15 @@ closeFullscreenPanel();
 } else {
 openFullscreenPanel();
 }
+ball.dataset.lastTapAt = String(Date.now());
 };
 ball.addEventListener('pointerup', endDrag);
+ball.addEventListener('click', () => {
+const now = Date.now();
+if (now - Number(ball.dataset.lastTapAt || 0) < 600) return;
+ball.dataset.lastTapAt = String(now);
+if (document.getElementById(OVERLAY_ID)) closeFullscreenPanel(); else openFullscreenPanel();
+});
 ball.addEventListener('pointercancel', () => { ballDrag = null; });
 window.addEventListener('resize', () => {
 const b = document.getElementById(BALL_ID);
