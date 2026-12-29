@@ -5004,6 +5004,48 @@ seg.sealed = !seg.open;
 }
 return segments;
 }
+
+// Cross-module integrity audit. This is deliberately read-only: it reports
+// dangling stable-ID references and information-gap/forbidden mismatches;
+// it never rewrites story facts or guesses which side is correct.
+function auditBookConsistency(book, settings = null) {
+const issues = [];
+const items = Object.values((book && book.items) || {});
+const byId = new Map(items.map((it) => [it.id, it]));
+const refs = new Map();
+for (const it of items) {
+  const matches = [...String(it.text || '').matchAll(/\b([TRSDIWFXGOY]\d+)\b/g)].map((m) => m[1]);
+  for (const ref of matches) {
+    if (!refs.has(ref)) refs.set(ref, []);
+    refs.get(ref).push(it);
+    if (!byId.has(ref)) issues.push({ code: 'dangling', id: it.id, message: `${it.id} 引用了不存在的 ${ref}` });
+  }
+  if (it.mod === 'forbidden') {
+    const explicit = String(it.text || '').match(/\bI\d+\b/g) || [];
+    if (explicit.length && !explicit.some((id) => byId.has(id) && byId.get(id).mod === 'infogap')) {
+      issues.push({ code: 'forbidden', id: it.id, message: `${it.id} 关联的信息差编号不存在` });
+    }
+  }
+}
+const activeGaps = items.filter((it) => it.mod === 'infogap' && /\bL[2-4]\b/.test(it.text || ''));
+for (const gap of (moduleEnabled(settings, 'forbidden') ? activeGaps : [])) {
+  const id = gap.id;
+  const linked = items.some((it) => it.mod === 'forbidden' && String(it.text || '').includes(id));
+  if (!linked) issues.push({ code: 'gap', id, message: `${id} 属于 L2-L4，但未找到明确关联的禁止事项` });
+}
+return {
+  issues,
+  counts: {
+    items: items.length,
+    timeline: items.filter((it) => it.mod === 'timeline').length,
+    people: items.filter((it) => it.mod === 'people').length,
+    relations: items.filter((it) => it.mod === 'relations').length,
+    conflicts: (book && book.conflicts || []).length,
+    locked: items.filter((it) => it.lock).length,
+  },
+};
+}
+
 function sealTimelineSegments(book, currentISO = null) {
 if (parseISODate(currentISO)) {
 // Date-driven sealing, reversible: stored list mirrors today's
@@ -5889,6 +5931,14 @@ return false;
 
 const identityAtStart = chatIdentityOf(context);
 const bookRefAtStart = book;
+const assertExtractionStillCurrent = (stage) => {
+  const live = getContextSafe();
+  if (!live || chatIdentityOf(live) !== identityAtStart || !live.chatMetadata
+    || live.chatMetadata[BOOK_META_KEY] !== bookRefAtStart) {
+    throw new Error(`${stage}期间切换了聊天，本次结果已中止，游标未推进`);
+  }
+  return live;
+};
 const cursorAtStart = book.cursor;
 const smallsSinceBigBefore = book.smallsSinceBig || 0;
 const lastBigCursorBefore = book.lastBigCursor ?? null;
@@ -5925,6 +5975,10 @@ toast('warning', '提炼期间当前聊天已关闭记忆册，本次结果未�
 return false;
 }
 const chatNow = getChat(contextNow);
+// Work on an isolated draft for both small and big extractions. No
+// partial item/status mutation reaches chat metadata until every
+// asynchronous pass has finished and the original chat is re-validated.
+book = cloneData(book);
 let changes;
 let conflicts = [];
 let verifyNote = '';
@@ -6048,6 +6102,7 @@ if ((!settings.modules || settings.modules.cognition!== false)
 try {
 const cogPrompt = buildPrompt(settings, book, batchTranscript, 'cognition', false, currentTurn, dateContext);
 const cogResult = await generateSummaryText(contextNow, settings, cogPrompt);
+assertExtractionStillCurrent('常驻认知整理');
 const cogTexts = validateCognition(book, String(cogResult || ''), settings.cognitionCapacity);
 if (cogTexts) {
 changes = [...changes,...applyCognition(book, cogTexts, target)];
@@ -6065,6 +6120,7 @@ if (settings.relationPromptEnabled && (!settings.modules || settings.modules.rel
 try {
 const relPrompt = buildPrompt(settings, book, batchTranscript, 'relation', false, currentTurn, dateContext);
 const relResult = await generateSummaryText(contextNow, settings, relPrompt);
+assertExtractionStillCurrent('关系线补充');
 const relMerged = mergeIncremental(book, String(relResult || ''), settings, target);
 if (relMerged) {
 changes = [...changes, ...relMerged.changes];
@@ -6077,12 +6133,14 @@ if (mode === 'big' && settings.bigCardFixEnabled !== false) {
 // attention. Failure never blocks the audit landing; panel retries.
 try {
 const pending = await runCardFixPass(contextNow, book, settings);
+assertExtractionStillCurrent('人设卡纠偏');
 if (pending) { book.pendingCardFix = pending; book.cardFixError = ''; }
 } catch (e) {
 warn('card fix pass failed; big summary kept:', e);
 book.cardFixError = String((e && e.message) || e);
 }
 }
+assertExtractionStillCurrent('提炼提交');
 recordPatch(book, { from: cursorAtStart, to: target, kind: mode, changes, conflicts, smallsSinceBigBefore, lastBigCursorBefore, dateAnchorsBefore });
 book.cursor = target;
 refreshHashes(book, chatNow);
@@ -6111,6 +6169,10 @@ sealTimelineSegments(book, dateInfo.iso);
 }
 book.updatedAt = Date.now();
 book.lastExtractAt = Date.now();
+assertExtractionStillCurrent('记忆册事务提交');
+for (const key of Object.keys(bookRefAtStart)) delete bookRefAtStart[key];
+Object.assign(bookRefAtStart, book);
+book = bookRefAtStart;
 persistBook(contextNow);
 await syncHiddenFloors(contextNow, book, settings);
 await syncLorebookEntry(contextNow, book, settings);
@@ -6365,6 +6427,49 @@ return `<svg class="cm-icon" width="20" height="20" viewBox="0 0 24 24" fill="no
 
 // Read-only feed built from the editor text; editing still goes through the editor.
 let feedFilter = 'all';
+let timelineFilter = 'all';
+
+function renderHealthHome() {
+const host = panelEl('cm_health');
+if (!host) return;
+const context = getContextSafe();
+if (!context || !getChat(context).length) {
+  host.innerHTML = '<div class="cm-empty">打开聊天后显示记忆健康度。</div>';
+  return;
+}
+const book = getBook(context);
+const audit = auditBookConsistency(book, settings);
+const total = audit.counts.items;
+const cursor = Math.min(book.cursor || 0, getChat(context).length);
+const pending = Math.max(0, getChat(context).length - cursor);
+const issueCount = audit.issues.length + audit.counts.conflicts;
+const score = Math.max(0, Math.min(100, 100 - issueCount * 8 - (book.pendingVerify ? 12 : 0) - (pending > 30 ? 8 : 0)));
+const tone = score >= 85 ? '稳定' : score >= 65 ? '留意' : '需检查';
+const stats = [
+  ['记忆条目', total], ['时间节点', audit.counts.timeline],
+  ['人物', audit.counts.people], ['关系线', audit.counts.relations],
+  ['待提炼消息', pending], ['锁定条目', audit.counts.locked],
+];
+host.innerHTML = `<div class="cm-health-top"><div><small>记忆健康度</small><strong>${score}</strong><span>/100 · ${tone}</span></div><div class="cm-health-bar"><i style="width:${score}%"></i></div></div>
+<div class="cm-health-stats">${stats.map(([k,v]) => `<div><small>${escapeHtml(k)}</small><b>${v}</b></div>`).join('')}</div>
+<div class="cm-health-issues"><small>分数按断链、冲突、待核销和积压估算，不代表剧情事实正确率。</small>${issueCount ? `<b>需要留意（${issueCount}）</b>${audit.issues.slice(0,8).map(x => `<div>· ${escapeHtml(x.message)}</div>`).join('')}${audit.counts.conflicts ? `<div>· 还有 ${audit.counts.conflicts} 条锁定冲突待处理</div>` : ''}` : '<div>跨模块引用检查通过，暂未发现明显断链。</div>'}${book.pendingVerify ? '<div>· 历史原文发生过修改，等待重新核销。</div>' : ''}</div>`;
+}
+
+function renderTimelineBrowser() {
+const host = panelEl('cm_timeline_browser');
+if (!host) return;
+const context = getContextSafe();
+if (!context || !getChat(context).length) { host.innerHTML = '<div class="cm-empty">打开聊天后浏览时间流水。</div>'; return; }
+const book = getBook(context);
+const settings = getSettings();
+const segments = timelineSegments(book, resolveStoryDate(context, settings, book).iso);
+if (!segments.length) { host.innerHTML = '<div class="cm-empty">还没有时间节点。</div>'; return; }
+if (timelineFilter !== 'all' && !segments.some((seg) => seg.key === timelineFilter)) timelineFilter = 'all';
+const chosen = timelineFilter === 'all' ? segments : segments.filter((seg) => seg.key === timelineFilter);
+host.innerHTML = `<div class="cm-timeline-filters"><button type="button" data-cm-timeline="all" aria-pressed="${timelineFilter === 'all'}">全部</button>${segments.map(seg => `<button type="button" data-cm-timeline="${escapeHtml(seg.key)}" aria-pressed="${timelineFilter === seg.key}">${escapeHtml(seg.label)}${seg.sealed ? ' · 已封存' : ' · 开放'}</button>`).join('')}</div>
+<div class="cm-timeline-list">${chosen.flatMap(seg => seg.items.map(it => `<article class="cm-timeline-event"><small>${escapeHtml((String(it.text || '').match(/^📌?\s*(?:\[T\d+\]\s*)?([^｜|]+)/) || [,'时间未标注'])[1])} · ${escapeHtml(displayItemId(it))}${it.lock ? ' · 📌锁定' : ''}</small><div>${escapeHtml(String(it.text || '').replace(/^📌/, '').replace(/^\[T\d+\]\s*/, ''))}</div></article>`)).join('')}</div>`;
+}
+
 function renderFeed(text) {
 const feed = panelEl('cm_feed');
 const chips = panelEl('cm_chips');
@@ -6399,6 +6504,12 @@ const name = tab.getAttribute('data-cm-tab');
 panel.querySelectorAll('[data-cm-tab]').forEach((el) => el.setAttribute('aria-selected', String(el === tab)));
 panel.querySelectorAll('[data-cm-page]').forEach((el) => { el.hidden = el.getAttribute('data-cm-page') !== name; });
 return;
+}
+const timeline = hit('[data-cm-timeline]');
+if (timeline) {
+  timelineFilter = timeline.getAttribute('data-cm-timeline') || 'all';
+  renderTimelineBrowser();
+  return;
 }
 const chip = hit('[data-cm-chip]');
 if (chip) {
@@ -6449,6 +6560,9 @@ return `
 <div><b>当前聊天</b><div id="cm_status" class="cm-status"></div><button type="button" class="cm-more" data-cm-status>详细状态</button></div>
 <div class="cm-ring">${cmIcon('book')}</div>
 </div>
+<div id="cm_health" class="cm-health"></div>
+<div class="cm-section">时间轴浏览</div>
+<div id="cm_timeline_browser" class="cm-timeline-browser"></div>
 <div class="cm-buttons">
 <button type="button" id="cm_run_small" class="menu_button">小提炼</button>
 <button type="button" id="cm_run_big" class="menu_button">大总结</button>
@@ -6775,6 +6889,8 @@ const context = getContextSafe();
 const settings = getSettings();
 if (!context ||!getChat(context).length) {
 el.textContent = '当前没有打开的聊天。';
+renderHealthHome();
+renderTimelineBrowser();
 return;
 }
 const book = getBook(context);
@@ -6782,6 +6898,7 @@ const chat = getChat(context);
 const plan = extractionPlan(context, book, settings);
 const pendingRounds = plan.pendingRounds;
 const lockCount = lockedItems(book).length;
+const audit = auditBookConsistency(book, settings);
 const chatOn = chatMemoryEnabled(book);
 const dateInfo = plan.dateInfo;
 const upcoming = dateInfo && dateInfo.iso ? upcomingEvents(context, settings, dateInfo) : [];
@@ -6796,6 +6913,7 @@ cadenceLine,
 !chatOn ? '注入世界书：无（当前聊天已关闭）' : book.lorebookName? `注入世界书：${book.lorebookName}${isLayered(book, settings)? '（分层注入中：书脊在世界书，详情随场景注入）': ''}`: '注入世界书：尚未创建（首次提炼或保存册子时创建）',
 `已隐藏楼层 ${hiddenFloorCount(book, chat)} 楼${settings.hideExtracted ? '' : '（隐藏开关关）'}。`,
 `锁定条目 ${lockCount} 条${lockCount > 15? '，偏多，册子可能变僵，建议清理一些': ''}。`,
+`跨模块一致性：${audit.issues.length ? `发现 ${audit.issues.length} 处待核对` : '未发现明显断链'}。`,
 ];
 if (book.lastBigVerify && book.lastBigVerify.note) {
 lines.push(`上次大总结二次检查：${book.lastBigVerify.note}。`);
@@ -6805,6 +6923,8 @@ if (book.conflicts && book.conflicts.length) lines.push(`有 ${book.conflicts.le
 if (extracting) lines.push('正在提炼中…');
 if (book.lastExtractAt) lines.push(`上次提炼：${new Date(book.lastExtractAt).toLocaleString()}`);
 el.textContent = lines.join('\n');
+renderHealthHome();
+renderTimelineBrowser();
 }
 
 function changeLineText(item) {
@@ -6819,6 +6939,8 @@ if (!el) return;
 const context = getContextSafe();
 if (!context ||!getChat(context).length) {
 el.textContent = '当前没有打开的聊天。';
+renderHealthHome();
+renderTimelineBrowser();
 return;
 }
 const book = getBook(context);
@@ -6859,10 +6981,12 @@ function refreshBookEditor() {
 const editor = panelEl('cm_book_editor');
 if (!editor || document.activeElement === editor) return;
 const context = getContextSafe();
-if (!context ||!getChat(context).length) { editor.value = ''; renderFeed(''); return;}
+if (!context ||!getChat(context).length) { editor.value = ''; renderFeed(''); renderHealthHome(); renderTimelineBrowser(); return;}
 const book = getBook(context);
 editor.value = assembleBookText(book, getSettings());
 renderFeed(bookHasContent(book) ? editor.value : '');
+renderHealthHome();
+renderTimelineBrowser();
 }
 
 async function saveBookFromEditor() {
