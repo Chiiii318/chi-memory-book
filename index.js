@@ -6639,7 +6639,7 @@ return `
 <div class="cm-buttons"><button type="button" id="cm_custom_add" class="menu_button">加一个自定义模块</button></div>
 <details class="cm-help">
 <summary>详细说明</summary>
-<div class="cm-hint"><p><b>启用记忆册</b><br>启用记忆册（关闭后停止提炼，注入条目停用）</p><p><b>当前聊天使用</b><br>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</p><p><b>显示悬浮球</b><br>显示悬浮球（默认开：聊天页小球可拖动，点开记忆册全屏面板，不用进扩展里找；关掉只留扩展入口）</p><p><b>隐藏已提炼楼层</b><br>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</p><p><b>日历联动</b><br>日历联动（读剧情日历/构画的故事日期，按完整日子总结；没装日历自动退回按轮）</p><p>小总结：每 N 个故事日（总结已过完的日子，如 1、2 号过完，3 号一开始总结 1–2 号）</p><p>大总结：每 N 个故事日（约一个月，完整日子）</p><p>无日历时小提炼间隔（轮，3-30）</p><p>无日历时大总结：每 N 次小提炼</p><div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div></div>
+<div class="cm-hint"><p><b>启用记忆册</b><br>启用记忆册（关闭后停止提炼，注入条目停用）</p><p><b>当前聊天使用</b><br>当前聊天使用记忆册（新聊天默认关，手动勾选才在这局建书/注入/提炼；只管这个聊天，其他聊天不受影响）</p><p><b>显示悬浮球</b><br>显示悬浮球（默认开：聊天页小球可拖动，点开记忆册全屏面板，不用进扩展里找；关掉只留扩展入口）</p><p><b>隐藏已提炼楼层</b><br>隐藏已提炼楼层（只藏已提炼且已滚出保留区的楼层；保留区内原文不藏，关掉自动恢复）</p><p><b>日历联动</b><br>日历联动（读剧情日历/构画的故事日期，按完整日子总结；没装日历自动退回按轮）</p><p>小总结：每 N 个故事日（总结已过完的日子，如 1、2 号过完，3 号一开始总结 1–2 号）</p><p>大总结：每 N 个故事日（完整日子）</p><p>无日历时小提炼间隔（轮，3-30）</p><p>无日历时大总结：每 N 次小提炼</p><div class="cm-hint">有可靠故事日期时按天总结：小总结只总结已过完的完整日子，当天刚开始的剧情不混进这一批，不因轮数提前、也不设单批轮数上限，一批就是本期已过完的完整日子全部原文，一次调用提炼完；手动「现在小提炼」补积压时同样一次吃完所有已过完日子（无日历时吃完所有待提炼轮次），字数目标按本批天数相应放大。大总结（大审计）回读上次大审计以来的全部原文与册子逐项对照查漏、纠错、补厚，原文与册子冲突以原文为准；一个月原文过长时只回读最近部分并在提示词里标注，不静默丢；二次检查开启时再多调用一次 API 拿原文对照草稿查逻辑问题，截断前段按草稿人名/日期/关键词本地检索原文片段补证据。剧情流水记过去发生了什么，当前世界状态记现在局面如何，两层分开维护。</div></div>
 </details>
 </div>
 <div class="cm-page" data-cm-page="adv" hidden>
@@ -6903,7 +6903,7 @@ const chatOn = chatMemoryEnabled(book);
 const dateInfo = plan.dateInfo;
 const upcoming = dateInfo && dateInfo.iso ? upcomingEvents(context, settings, dateInfo) : [];
 const cadenceLine = dateInfo && dateInfo.iso
-? `日期来源：${dateInfo.source} ${dateInfo.iso}。按完整日子总结：本期自 ${plan.smallAnchor} 起，${plan.nextSmallDate} 一开始总结已过完的 ${settings.smallEveryDays} 天${plan.due && plan.reason === 'days' ? '（已到点）' : ''}；大总结本期自 ${plan.bigAnchor} 起，约 ${plan.nextBigDate} 审计已过完的约一个月。${plan.approxBoundary ? '当天开始的楼层边界缺失（旧局/中途装日历），本批边界为近似。' : ''}`
+? `日期来源：${dateInfo.source} ${dateInfo.iso}。按完整日子总结：本期自 ${plan.smallAnchor} 起，${plan.nextSmallDate} 一开始总结已过完的 ${settings.smallEveryDays} 天${plan.due && plan.reason === 'days' ? '（已到点）' : ''}；大总结本期自 ${plan.bigAnchor} 起，约 ${plan.nextBigDate} 审计已过完的 ${settings.bigEveryDays} 天。${plan.approxBoundary ? '当天开始的楼层边界缺失（旧局/中途装日历），本批边界为近似。' : ''}`
 : `日期来源：无（${(dateInfo && dateInfo.reason) || '未检测到日历'}），按轮提炼：每 ${settings.smallEveryRounds} 轮自动小提炼${plan.due ? '，已到提炼点' : `，还差 ${plan.roundsUntilDue} 轮`}；已完成 ${book.smallsSinceBig || 0}/${settings.bigEverySmalls} 次小提炼，下一次${(book.smallsSinceBig || 0) >= settings.bigEverySmalls - 1 ? '是大总结' : '是小提炼'}。`;
 const lines = [
 `当前聊天记忆册：${chatOn ? '开' : '关（新聊天默认关；本聊天不建书、不注入、不提炼，在「设置」里打开才启用，其他聊天不受影响）'}${settings.enabled ? '' : '；全局开关已关'}。`,
@@ -7404,11 +7404,11 @@ document.body.appendChild(overlay);
 overlay.querySelector('.cm-overlay-close').addEventListener('click', closeFullscreenPanel);
 const drawerContent = panel.querySelector('.inline-drawer-content');
 if (drawerContent) drawerContent.style.display = '';
-syncPanelFromSettings();
-refreshPanelStatus();
-refreshBookEditor();
-refreshDiff();
-refreshCardFixPending();
+try { syncPanelFromSettings(); } catch (e) { warn('sync panel failed:', e); }
+try { refreshPanelStatus(); } catch (e) { warn('refresh status failed:', e); }
+try { refreshBookEditor(); } catch (e) { warn('refresh editor failed:', e); }
+try { refreshDiff(); } catch (e) { warn('refresh diff failed:', e); }
+try { refreshCardFixPending(); } catch (e) { warn('refresh card fix failed:', e); }
 }
 function closeFullscreenPanel() {
 const overlay = document.getElementById(OVERLAY_ID);
@@ -7443,7 +7443,7 @@ try { ball.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
 ball.addEventListener('pointermove', (e) => {
 if (!ballDrag) return;
 const dx = e.clientX - ballDrag.startX; const dy = e.clientY - ballDrag.startY;
-if (Math.abs(dx) + Math.abs(dy) > 6) ballDrag.moved = true;
+if (Math.abs(dx) + Math.abs(dy) > 14) ballDrag.moved = true;
 if (ballDrag.moved) {
 const pos = clampBallPosition(ballDrag.origX + dx, ballDrag.origY + dy, window.innerWidth, window.innerHeight);
 ball.style.left = `${pos.x}px`; ball.style.top = `${pos.y}px`;
